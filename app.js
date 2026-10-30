@@ -88,19 +88,61 @@ const M = { kind: null, data: null, draft: {}, live: false, size: '', busy: fals
 /* ---------- render plumbing ---------- */
 let raf = 0;
 function schedule() { if (raf) return; raf = requestAnimationFrame(() => { raf = 0; render(); if (M.kind && M.live) renderModal(); }); }
-function withFocus(root, fn) {
-  const a = document.activeElement; const id = a && a.id && root.contains(a) ? a.id : null; let s0 = null, s1 = null;
-  try { s0 = a.selectionStart; s1 = a.selectionEnd; } catch {}
-  const keep = [...root.querySelectorAll('[data-keep]')].map(el => [el.dataset.keep, el.scrollTop, el.scrollLeft]);
-  fn();
-  for (const [k, t, l] of keep) { const el = root.querySelector(`[data-keep="${k}"]`); if (el) { el.scrollTop = t; el.scrollLeft = l; } }
-  if (id) { const el = document.getElementById(id); if (el) { el.focus({ preventScroll: true }); try { if (s0 != null) el.setSelectionRange(s0, s1); } catch {} } }
+// 화면 다시 그리기. 글자를 입력 중인 칸은 그대로 두고 나머지만 바꿔요.
+// (칸을 새로 만들면 한글 입력(조합)이 끊겨 'ㄱㅏ'처럼 자모가 분리되기 때문)
+let composing = false;
+document.addEventListener('compositionstart', () => { composing = true; }, true);
+document.addEventListener('compositionend', () => { composing = false; }, true);
+const TEXTY = /^(text|search|tel|email|url|number|password)$/;
+function liveInput(root) {
+  const a = document.activeElement;
+  if (!a || !a.id || !root.contains(a)) return null;
+  if (a.tagName === 'TEXTAREA' || (a.tagName === 'INPUT' && TEXTY.test(a.type || 'text'))) return a;
+  return null;
 }
-function render() { withFocus(app, () => { app.innerHTML = view(); }); }
+function syncAttrs(el, src) {
+  for (const { name } of [...el.attributes]) if (name !== 'value' && !src.hasAttribute(name)) el.removeAttribute(name);
+  for (const { name, value } of [...src.attributes]) if (name !== 'value' && el.getAttribute(name) !== value) el.setAttribute(name, value);
+}
+// 입력 중인 칸(live)과 그 위 상자들은 그대로 두고, 나머지 형제 요소만 새 것으로 바꿈. 구조가 달라졌으면 false
+function patchAround(root, tpl, live) {
+  const twin = tpl.content.getElementById(live.id);
+  if (!twin || twin.tagName !== live.tagName) return false;
+  const oldPath = []; for (let n = live; n && n !== root; n = n.parentNode) oldPath.unshift(n);
+  const newPath = []; for (let n = twin; n && n !== tpl.content; n = n.parentNode) newPath.unshift(n);
+  if (oldPath.length !== newPath.length || oldPath.some((n, i) => n.tagName !== newPath[i].tagName)) return false;
+  let oParent = root, nParent = tpl.content;
+  for (let i = 0; i < oldPath.length; i++) {
+    const oKeep = oldPath[i], nKeep = newPath[i];
+    for (const c of [...oParent.childNodes]) if (c !== oKeep) c.remove();
+    const before = [], after = []; let seen = false;
+    for (const c of [...nParent.childNodes]) { if (c === nKeep) { seen = true; continue; } (seen ? after : before).push(c); }
+    oKeep.before(...before); oKeep.after(...after);
+    syncAttrs(oKeep, nKeep);
+    oParent = oKeep; nParent = nKeep;
+  }
+  // 프로그램이 값을 바꾼 경우에만 맞춰 줌 (조합 중에는 건드리지 않음)
+  if (!composing && live.value !== twin.value) live.value = twin.value;
+  return true;
+}
+function setHTML(root, html) {
+  const keep = [...root.querySelectorAll('[data-keep]')].map(el => [el.dataset.keep, el.scrollTop, el.scrollLeft]);
+  const live = liveInput(root);
+  let kept = false;
+  if (live) { const tpl = document.createElement('template'); tpl.innerHTML = html; kept = patchAround(root, tpl, live); }
+  if (!kept) {
+    const a = document.activeElement; const id = a && a.id && root.contains(a) ? a.id : null; let s0 = null, s1 = null;
+    try { s0 = a.selectionStart; s1 = a.selectionEnd; } catch {}
+    root.innerHTML = html;
+    if (id) { const el = document.getElementById(id); if (el) { el.focus({ preventScroll: true }); try { if (s0 != null) el.setSelectionRange(s0, s1); } catch {} } }
+  }
+  for (const [k, t, l] of keep) { const el = root.querySelector(`[data-keep="${k}"]`); if (el) { el.scrollTop = t; el.scrollLeft = l; } }
+}
+function render() { setHTML(app, view()); }
 function renderModal() {
   if (!M.kind) { modalRoot.innerHTML = ''; document.body.classList.remove('modal-open'); return; }
   document.body.classList.add('modal-open');
-  withFocus(modalRoot, () => { modalRoot.innerHTML = `<div class="scrim" data-act="closeModal"></div><div class="dlg ${M.size}" role="dialog" aria-modal="true" aria-labelledby="dlg-t">${MODALS[M.kind]()}</div>`; });
+  setHTML(modalRoot, `<div class="scrim" data-act="closeModal"></div><div class="dlg ${M.size}" role="dialog" aria-modal="true" aria-labelledby="dlg-t">${MODALS[M.kind]()}</div>`);
 }
 function openModal(kind, data = {}, draft = {}, opts = {}) {
   M.kind = kind; M.data = data; M.draft = draft; M.live = !!opts.live; M.size = opts.size || ''; M.busy = false; M.armed = '';
