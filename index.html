@@ -285,6 +285,8 @@ tr.grp-row td span{margin-left:6px;font-family:var(--f-sans);font-size:12.5px;fo
 .pprice b{font-size:16px;font-weight:600}
 .pprice .u{font-size:12.5px;color:var(--ink-3);margin-left:1px}
 .pprice s{display:block;font-size:12px;color:var(--ink-3)}
+.pprice .pu{display:block;font-size:12px;color:var(--ink-3)}
+.pmeta .pk{color:var(--gold-ink);font-weight:600}
 .pstock{grid-area:stock;display:grid;justify-items:start;gap:1px}
 /* 주문 가능 여부: 점 + 글자 */
 .avail{display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:600;white-space:nowrap}
@@ -328,6 +330,8 @@ tr.grp-row td span{margin-left:6px;font-family:var(--f-sans);font-size:12.5px;fo
 .qty button:hover{background:var(--sunken);color:var(--ink)}
 .qty input{width:70px;border:0;border-inline:1px solid var(--rule);text-align:center;background:transparent;font-weight:600;font-variant-numeric:tabular-nums;min-width:0}
 .qty input:focus{outline:none;background:var(--gold-tint)}
+.qty.pk input{width:46px;border-inline-end:0;text-align:right;padding-right:3px}
+.qty .qu{display:flex;align-items:center;padding:0 8px 0 2px;border-inline-end:1px solid var(--rule);font-size:13px;font-weight:600;color:var(--ink-2);white-space:nowrap}
 .prow.in .qty{border-color:var(--gold)}
 .cart{position:sticky;top:96px;background:var(--sheet);border:1px solid var(--rule);border-radius:6px;display:flex;flex-direction:column;max-height:calc(100vh - 120px)}
 .cart-h{display:flex;align-items:baseline;justify-content:space-between;padding:18px 20px 14px;border-bottom:1px solid var(--rule)}
@@ -499,6 +503,6 @@ tr.grp-row td span{margin-left:6px;font-family:var(--f-sans);font-size:12.5px;fo
 <noscript><p style="padding:24px">자바스크립트를 켜야 주문 사이트를 쓸 수 있어요.</p></noscript>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.57.4/dist/umd/supabase.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js" defer></script>
-<script src="app.js?v=13"></script>
+<script src="app.js?v=14"></script>
 </body>
 </html>
