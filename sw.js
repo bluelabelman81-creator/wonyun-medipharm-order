@@ -7,6 +7,8 @@ self.addEventListener('push', (e) => {
   let d = {};
   try { d = e.data ? e.data.json() : {}; } catch (_) { d = { title: '원윤메디팜', body: e.data ? e.data.text() : '' }; }
   const base = self.registration.scope;
+  // 홈 화면 아이콘 배지 (아이폰 iOS 16.4+ 홈 화면 앱, 안드로이드 크롬). 사이트를 열면 지워요
+  try { if (self.navigator.setAppBadge) self.navigator.setAppBadge().catch(() => {}); } catch (_) { /* 지원 안 함 */ }
   e.waitUntil(self.registration.showNotification(d.title || '원윤메디팜', {
     body: d.body || '',
     tag: d.tag || undefined,

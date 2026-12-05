@@ -177,9 +177,19 @@ async function fn(name, body) {
   return data;
 }
 function mapInto(map, rows, key = 'id') { map.clear(); for (const r of rows || []) map.set(r[key], r); }
+// 거래처도 읽을 수 있는 상품 열 (stock·lots·safety 는 빠져 있어요)
+const PCOLS = 'id,kind,grp,code,std,name,spec,maker,unit,step,base_price,price,track,active,updated_at,soldout,pack_unit,pack_info,packs,out_label,in_stock';
 const L = {
   settings: async () => { S.settings = (await q(sb.from('settings').select('*').eq('id', 1).maybeSingle())) || {}; },
-  products: async () => mapInto(S.products, await q(sb.from('products').select('*').order('name'))),
+  // 재고 수량·로트·안전재고는 관리자만 (DB 열 권한으로 막혀 있어 admin_stock()으로 따로 읽어 합쳐요)
+  products: async () => {
+    const rows = await q(sb.from('products').select(PCOLS).order('name'));
+    if (S.profile?.role === 'admin') {
+      const st = new Map((await rpc('admin_stock')).map(r => [r.id, r]));
+      for (const r of rows) { const s = st.get(r.id); r.stock = num(s?.stock); r.lots = s?.lots || []; r.safety = num(s?.safety); }
+    }
+    return mapInto(S.products, rows);
+  },
   rx: async () => mapInto(S.rx, await q(sb.from('product_rx').select('*')), 'product_id'),
   accounts: async () => { mapInto(S.accounts, await q(sb.from('accounts').select('*').order('name'))); if (S.profile?.role === 'customer') S.myAccount = [...S.accounts.values()][0] || null; },
   profiles: async () => mapInto(S.profiles, await q(sb.from('profiles').select('*').order('created_at')), 'user_id'),
@@ -321,6 +331,10 @@ function applyHash(h) {
   render(); window.scrollTo(0, 0); return true;
 }
 function takeHash() { if (location.hash) { applyHash(location.hash); history.replaceState(null, '', location.pathname + location.search); } }
+// 알림이 오면 홈 화면 아이콘에 빨간 배지가 붙어요(아이폰 홈 화면 앱·안드로이드 크롬). 사이트를 열면 지워요
+const clearBadge = () => { try { navigator.clearAppBadge?.().catch(() => {}); } catch (_) { /* 지원 안 함 */ } };
+clearBadge();
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') clearBadge(); });
 if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', e => {
   if (e.data?.type !== 'nav') return;
   applyHash(e.data.url);
@@ -396,7 +410,7 @@ const kindTag = k => /전문/.test(k || '') ? '<span class="tag info">전문</sp
 function drugAction(d, p, where) {
   const admin = S.profile?.role === 'admin';
   if (p) {
-    if (admin) return orderable(p) ? '<span class="avail ok">우리 상품</span>' : '<span class="avail out">우리 상품 · 품절</span>';
+    if (admin) return inStock(p) ? '<span class="avail ok">우리 상품</span>' : `<span class="avail low">우리 상품 · ${esc(outLabel(p))}</span>`;
     if (orderable(p)) {
       if (where === 'modal') return `<button class="btn primary" data-act="drugAdd" data-id="${esc(p.id)}">장바구니에 담기</button>`;
       return `${packChips(p, S.myAccount.id, selPack(p, S.myAccount.id))}${qtyBox(p, S.myAccount.id, 'dq', selPack(p, S.myAccount.id))}`;
@@ -413,7 +427,7 @@ function drugPanel(target) {
   if (st.status === 'error') return `<section class="dinfo">${head}<p class="dinfo-pad muted">식약처 자료를 불러오지 못했어요. ${esc(st.err || '')}</p></section>`;
   const warn = S.profile?.role === 'admin' && st.warnings?.length ? `<div class="note warn" style="margin:14px 20px 0"><b>확인이 필요해요</b>${st.warnings.map(esc).join(' / ')}</div>` : '';
   if (!st.items.length) return `<section class="dinfo">${head}${warn}<p class="dinfo-pad muted">식약처 자료에서도 찾지 못했어요. 제품명이나 성분명을 다르게 적어 보세요.</p></section>`;
-  const rank = x => x.p ? (orderable(x.p) ? 0 : 1) : 2;
+  const rank = x => x.p ? (inStock(x.p) ? 0 : 1) : 2;
   const list = st.items.map(d => ({ d, p: catalogMatch(d) })).sort((a, b) => rank(a) - rank(b));
   const shown = S.ui.drugMore ? list : list.slice(0, 6);
   return `<section class="dinfo">${head}${warn}${shown.map(({ d, p }) => `<article class="dcard">
@@ -421,7 +435,7 @@ function drugPanel(target) {
       <div class="dmain"><div class="dname"><button class="dlink" data-act="drugDetail" data-seq="${esc(d.seq)}">${esc(d.name)}</button> ${kindTag(d.kind)}</div>
         <div class="dmeta">${meta(esc(d.company || ''), esc(d.ingr || d.strength || ''))}</div>
         ${d.summary ? `<p class="dsum">${esc(d.summary)}</p>` : ''}
-        ${p ? `<div class="dmatch">원윤메디팜 취급 품목 · ${esc(p.name)}${p.spec ? ' ' + esc(p.spec) : ''}</div>` : ''}</div>
+        ${p ? `<div class="dmatch">원윤메디팜 취급 품목 · ${esc(p.name)}${p.spec ? ' ' + esc(p.spec) : ''}${inStock(p) ? '' : ` · ${esc(outLabel(p))} (주문 가능 · 입고 후 출고)`}</div>` : ''}</div>
       <div class="dact">${drugAction(d, p, 'card')}</div></article>`).join('')}
     ${list.length > shown.length ? `<div class="dinfo-pad"><button class="btn sm ghost" data-act="drugMore">${list.length - shown.length}개 더 보기</button></div>` : ''}
     ${st.total > st.items.length ? `<p class="dinfo-pad hint">식약처 자료 ${won(st.total)}건 중 ${st.items.length}건만 보여요. 제품명을 더 자세히 적으면 정확해져요.</p>` : ''}
@@ -451,16 +465,22 @@ const findDrug = seq => S.drugItems.get(seq + ':full') || S.drugItems.get(seq);
 /* ---------- derived ---------- */
 const products = () => [...S.products.values()];
 const allOrders = () => [...S.orders.values()];
+// 접수·확인 주문에서 재고가 모자란 줄 수 (관리자 화면용)
+const shortCount = o => (o.status === '접수' || o.status === '확인') ? (o.lines || []).filter(l => { const p = S.products.get(l.pid); return p && (p.soldout || (p.track && num(l.qty) > num(p.stock))); }).length : 0;
 const pendingReqCount = () => [...S.reqs.values()].filter(r => r.status === '요청').length;
 const isOpenReq = r => r.status === '요청' || r.status === '확인';
 const myOpenReq = pid => [...S.reqs.values()].find(r => r.product_id === pid && isOpenReq(r));
-const orderable = p => !!p && p.active !== false && !p.soldout && (!p.track || num(p.stock) > 0);
+// 주문 접수: 판매 중이면 재고가 없어도 받아요 (입고 후 출고). 재고 있음 여부는 inStock 으로 따로 봐요
+const orderable = p => !!p && p.active !== false;
+const inStock = p => !!p && (p.in_stock != null ? !!p.in_stock : (!p.soldout && (!p.track || num(p.stock) > 0)));
+const OUT_PRESETS = ['품절', '일시 품절', '입고 예정', '입고 후 출고', '재고 확인 중'];
+const outLabel = p => String(p?.out_label || '').trim() || String(S.settings.out_label || '').trim() || '품절';
 const reqSeenKey = () => 'reqSeen:' + (S.profile?.user_id || '');
 const newlyResolved = () => { const seen = Date.parse(LS.get(reqSeenKey(), '') || '') || 0; return [...S.reqs.values()].filter(r => (r.status === '입고완료' || r.status === '불가') && r.resolved_at && Date.parse(r.resolved_at) > seen); };
+// 거래처 화면 표시: 재고 숫자·'재고 적음'은 보이지 않고, 재고가 없으면 품절 문구 + 주문 가능
 function availTag(p) {
-  if (!orderable(p)) return `<span class="avail out">주문 불가</span><small>${p.soldout ? '일시 품절' : '품절'}</small>`;
-  if (p.track && num(p.safety) > 0 && num(p.stock) < num(p.safety)) return '<span class="avail low">주문 가능</span><small>재고 적음</small>';
-  return '<span class="avail ok">주문 가능</span>';
+  if (inStock(p)) return '<span class="avail ok">주문 가능</span>';
+  return `<span class="avail low">${esc(outLabel(p))}</span><small>주문 가능</small><small>입고 후 출고</small>`;
 }
 const vatIncl = () => S.settings.vat_included !== false;
 const custPrices = () => S.settings.show_prices === true; // 거래처 화면에 금액을 보일지 (관리자 설정)
@@ -470,7 +490,7 @@ const sumLines = ls => ls.reduce((a, l) => a + num(l.qty) * num(l.price), 0);
 function balanceOf(aid) { let ship = 0, paid = 0; for (const s of S.shipments.values()) if (s.account_id === aid) ship += num(s.total); for (const p of S.payments.values()) if (p.account_id === aid) paid += num(p.amount); return { ship, paid, bal: ship - paid }; }
 function liveLots(p) { return (p.lots || []).filter(l => num(l.qty) > 0).sort((a, b) => ko(a.exp || '9999', b.exp || '9999')); }
 function stockTag(p, forCustomer) {
-  if (p.soldout) return '<span class="tag bad">일시 품절</span>';
+  if (p.soldout) return `<span class="tag bad">${esc(outLabel(p))}</span>`;
   if (!p.track) return forCustomer ? '' : '<span class="tag">미관리</span>';
   const s = num(p.stock);
   if (s <= 0) return '<span class="tag bad">품절</span>';
@@ -743,7 +763,7 @@ function ordersView() {
     <div class="row"><div class="seg" role="tablist">${tabs.map(s => `<button role="tab" aria-selected="${st === s}" class="${st === s ? 'on' : ''}" data-act="ostatus" data-s="${s}">${s === '전체' ? '전체' : ST[s][1]}<span class="c">${cnt(s)}</span></button>`).join('')}</div>
       <div class="search"><label class="sr" for="oq">주문 검색</label><input class="inp" id="oq" data-bind="oq" value="${esc(S.ui.oq)}" placeholder="주문번호·거래처·품목 검색"></div></div>
     ${list.length ? `<div class="tbl-wrap" data-keep="otbl"><table><thead><tr><th>주문번호</th><th>접수 일시</th><th>거래처</th><th>품목</th><th class="num">금액</th><th>희망 배송</th><th>상태</th></tr></thead><tbody>
-      ${list.map(o => `<tr class="click" data-act="openOrder" data-id="${esc(o.id)}" role="button" tabindex="0"><td class="mono nowrap">${esc(o.no)}</td><td class="nowrap tabnum">${fmtDT(o.created_at)}</td><td class="nowrap"><div class="t">${esc(o.cust_name)}</div></td><td><div class="s" style="max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc((o.lines || [])[0]?.name || '')}${(o.lines || []).length > 1 ? ` 외 ${(o.lines || []).length - 1}건` : ''}</div></td><td class="num">${won(o.total)}</td><td class="nowrap tabnum">${fmtD(o.want_date) || '<span class="muted">-</span>'}</td><td>${pill(o.status)}</td></tr>`).join('')}
+      ${list.map(o => `<tr class="click" data-act="openOrder" data-id="${esc(o.id)}" role="button" tabindex="0"><td class="mono nowrap">${esc(o.no)}</td><td class="nowrap tabnum">${fmtDT(o.created_at)}</td><td class="nowrap"><div class="t">${esc(o.cust_name)}</div></td><td><div class="s" style="max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc((o.lines || [])[0]?.name || '')}${(o.lines || []).length > 1 ? ` 외 ${(o.lines || []).length - 1}건` : ''}</div>${(() => { const n = shortCount(o); return n ? `<span class="tag warn">재고 부족 ${n}</span>` : ''; })()}</td><td class="num">${won(o.total)}</td><td class="nowrap tabnum">${fmtD(o.want_date) || '<span class="muted">-</span>'}</td><td>${pill(o.status)}</td></tr>`).join('')}
     </tbody></table></div>` : `<div class="panel"><div class="empty"><b>${qq ? '검색 결과가 없어요' : `${st === '전체' ? '' : ST[st][1] + ' 상태인 '}주문이 없어요`}</b>${qq ? '다른 검색어로 찾아 보세요.' : '거래처가 로그인해 주문하면 여기에 쌓여요.'}</div></div>`}
   </div>`;
 }
@@ -1048,7 +1068,8 @@ function settingsView() {
       ${f('상호', 'name', '원윤메디팜')}${f('사업자등록번호', 'biz_no', '000-00-00000')}${f('대표자', 'ceo')}${f('업태', 'biz_type', '도매 및 소매업')}${f('종목', 'biz_item', '의약품 도매')}${f('전화', 'tel', '043-000-0000')}${f('팩스', 'fax')}${f('입금 계좌', 'bank', '은행 계좌번호 예금주')}${f('세금계산서 담당자', 'tax_manager')}${f('세금계산서 이메일', 'tax_email', 'tax@example.com')}${f('주소', 'addr', '', true)}
     </div></div></section>
     <section class="panel"><div class="panel-h"><h2>거래처 화면 안내</h2></div><div class="panel-b"><div class="fgrid">
-      ${f('주문 마감 안내', 'cutoff', '예: 오후 3시 전 주문 당일 출고')}
+      ${f('주문 마감 안내', 'cutoff', '예: 오후 3시 전 주문 당일 출고')}${f('재고 없을 때 기본 문구', 'out_label', '품절')}
+      <p class="hint" style="margin:0;grid-column:1/-1">거래처 화면에는 재고 숫자가 보이지 않아요. 재고가 없는 품목은 이 문구(상품마다 바꿀 수 있어요)와 '주문 가능 · 입고 후 출고'가 보이고, 주문은 그대로 받아요.</p>
       <label class="fld full" for="set-notice"><span>공지</span><textarea class="inp" id="set-notice" data-bind="setd.notice" data-norender placeholder="예: 추석 연휴 배송 일정 안내">${esc(d.notice || '')}</textarea></label>
       <label class="check full"><input type="checkbox" id="set-vat" data-bind="setd.vat_included" data-norender${d.vat_included !== false ? ' checked' : ''}> 판매가에 부가세가 포함되어 있어요 (계산서에서 공급가액·세액을 나눠 계산)</label>
       <label class="check full"><input type="checkbox" id="set-showp" data-bind="setd.show_prices" data-norender${d.show_prices === true ? ' checked' : ''}> 거래처 화면에 가격·금액 보이기 <span class="muted">(끄면 주문하기·장바구니·주문내역·세금계산서 목록에서 금액을 숨기고, 거래명세서 내려받기도 막아요)</span></label>
@@ -1077,7 +1098,7 @@ function settingsView() {
 function customerView() {
   const a = S.myAccount; const ctx = custCtx(); const v = S.cview;
   const nr = newlyResolved().length;
-  const tabs = [['shop', '주문하기' + (cartCount(a.id) ? ` (${cartCount(a.id)})` : '')], ['history', '주문내역'], ['reqs', '재고 요청' + (nr ? `<span class="cnt">${nr}</span>` : '')], ['invoices', '세금계산서'], ['me', '내 정보']];
+  const tabs = [['shop', '주문하기' + (cartCount(a.id) ? ` (${cartCount(a.id)})` : '')], ['history', '주문내역'], ['reqs', '보유 요청' + (nr ? `<span class="cnt">${nr}</span>` : '')], ['invoices', '세금계산서'], ['me', '내 정보']];
   const n = S.settings.notice || S.settings.cutoff;
   const body = v === 'history' ? historyView(ctx) : v === 'reqs' ? custReqsView() : v === 'invoices' ? custInvoicesView() : v === 'me' ? meView() : shopView(ctx);
   return `<div class="cshell"><header class="ctop"><div class="ctop-in">${brand('거래처 주문')}<nav class="ctabs">${tabs.map(([k, l]) => `<button class="${v === k ? 'on' : ''}" data-act="cview" data-v="${k}">${l}</button>`).join('')}</nav><div class="ctop-who"><span class="muted">거래처</span> <b>${esc(a.name)}</b>${custPrices() && num(a.discount) ? ` <span class="tag gold">할인 ${num(a.discount)}%</span>` : ''}<button class="btn sm ghost" data-act="logout">로그아웃</button></div></div></header>
@@ -1109,12 +1130,12 @@ function shopView(ctx) {
   const chips = ['전체', '즐겨찾기', '자주 주문'];
   const last = myOrders[0];
   const rows = items.map(p => {
-    const pr = priceFor(p, ctx); const st = selPack(p, key); const pk = st > 1 ? packFind(p, st) : null; const ok = orderable(p); const rq = ok ? null : myOpenReq(p.id);
-    return `<div class="prow${inCartP(p.id) && ok ? ' in' : ''}${ok ? '' : ' out'}"><button class="fav${S.favs.has(p.id) ? ' on' : ''}" data-act="fav" data-id="${esc(p.id)}" aria-label="${esc(p.name)} 즐겨찾기" aria-pressed="${S.favs.has(p.id)}">${STAR}</button>
-      <div class="pinfo"><div class="pname">${esc(p.name)}</div>${ok ? packChips(p, key, st) : (packsOf(p).length ? `<div class="pks">${packsOf(p).map(x => `<span class="pkc solo">${esc(packLabel(x.q, x.n, p.unit))}</span>`).join('')}</div>` : '')}<div class="pmeta">${p.spec ? `<span>${esc(p.spec)}</span>` : ''}${p.code ? `<span class="mono">${esc(p.code)}</span>` : ''}${p.grp ? `<span>${esc(p.grp)}</span>` : ''}${S.drugOn && (p.kind || '의약품') === '의약품' ? `<button class="plink" data-act="drugOf" data-id="${esc(p.id)}">약품 정보</button>` : ''}</div></div>
+    const pr = priceFor(p, ctx); const st = selPack(p, key); const pk = st > 1 ? packFind(p, st) : null;
+    return `<div class="prow${inCartP(p.id) ? ' in' : ''}${inStock(p) ? '' : ' oos'}"><button class="fav${S.favs.has(p.id) ? ' on' : ''}" data-act="fav" data-id="${esc(p.id)}" aria-label="${esc(p.name)} 즐겨찾기" aria-pressed="${S.favs.has(p.id)}">${STAR}</button>
+      <div class="pinfo"><div class="pname">${esc(p.name)}</div>${packChips(p, key, st)}<div class="pmeta">${p.spec ? `<span>${esc(p.spec)}</span>` : ''}${p.code ? `<span class="mono">${esc(p.code)}</span>` : ''}${p.grp ? `<span>${esc(p.grp)}</span>` : ''}${S.drugOn && (p.kind || '의약품') === '의약품' ? `<button class="plink" data-act="drugOf" data-id="${esc(p.id)}">약품 정보</button>` : ''}</div></div>
       ${custPrices() ? `<div class="pprice">${st > 1 ? `<span><b>${won(pr * st)}</b><span class="u">원</span></span>${pr !== num(p.price) ? `<s>${won(num(p.price) * st)}원</s>` : ''}<span class="pu">${esc(packLabel(st, pk?.n, p.unit))} · 1${esc(p.unit || '개')} ${won(pr)}원</span>` : `<span><b>${won(pr)}</b><span class="u">원/${esc(p.unit || '개')}</span></span>${pr !== num(p.price) ? `<s>${won(p.price)}원</s>` : ''}`}</div>` : ''}
       <div class="pstock">${availTag(p)}</div>
-      ${ok ? qtyBox(p, key, 'q', st) : rq ? `<div class="pact"><span class="tag gold">재고 요청함</span><span class="s">${fmtD(rq.created_at)} ${RQ[rq.status][1]}</span></div>` : `<div class="pact"><button class="btn sm" data-act="reqStock" data-id="${esc(p.id)}">재고 요청</button></div>`}</div>`;
+      ${qtyBox(p, key, 'q', st)}</div>`;
   }).join('');
   const goOther = elsewhere.map(x => `<button class="btn sm" data-act="shopKind" data-k="${esc(x.k)}">${esc(x.k)}에서 ${x.n}개 보기</button>`).join('');
   const emptyMsg = qq && elsewhere.length ? [`${kind} 목록에는 찾는 품목이 없어요`, `${elsewhere.map(x => `${x.k}에서 ${x.n}개`).join(', ')}를 찾았어요.`]
@@ -1147,18 +1168,20 @@ function cartPanel(ctx) {
   const key = ctx.account_id; const cart = normCart(key);
   const all = Object.entries(cart.lines).map(([k, qv]) => { const { pid } = splitKey(k); const p = S.products.get(pid); if (!p || p.active === false) return null; const st = keyStep(p, k); return { k, p, st, pk: st > 1 ? (packFind(p, st)?.n || '포장') : '', qty: roundUp(qv, st), price: priceFor(p, ctx), ok: orderable(p) && (st === 1 || !!packFind(p, st)) }; }).filter(Boolean);
   // 줄 표기: '300정(병) × 2 · 75,000원' (금액 숨김이면 포장·개수만)
-  const clq = l => l.st > 1 ? `${esc(packLabel(l.st, l.pk, l.p.unit))} × ${won(l.qty / l.st)}${custPrices() ? ` · 1개 ${won(l.price * l.st)}원` : ''}` : (custPrices() ? `${won(l.qty)}${esc(l.p.unit || '')} × ${won(l.price)}원` : `${won(l.qty)}${esc(l.p.unit || '')}`);
+  const clq = l => (l.st > 1 ? `${esc(packLabel(l.st, l.pk, l.p.unit))} × ${won(l.qty / l.st)}${custPrices() ? ` · 1개 ${won(l.price * l.st)}원` : ''}` : (custPrices() ? `${won(l.qty)}${esc(l.p.unit || '')} × ${won(l.price)}원` : `${won(l.qty)}${esc(l.p.unit || '')}`))
+    + (inStock(l.p) ? '' : ` <span class="cl-oos">${esc(outLabel(l.p))} · 입고 후 출고</span>`);
   const lines = all.filter(l => l.ok).sort((a, b) => byKind(a.p, b.p) || ko(a.p.name, b.p.name) || a.st - b.st); const outs = all.filter(l => !l.ok);
   const multi = new Set(lines.map(l => kindOf(l.p))).size > 1;
   const kHead = (l, i) => multi && (i === 0 || kindOf(lines[i - 1].p) !== kindOf(l.p)) ? `<div class="cl-g"><span>${esc(kindOf(l.p))}</span><span>${lines.filter(x => kindOf(x.p) === kindOf(l.p)).length}품목</span></div>` : '';
   const total = lines.reduce((a, l) => a + l.qty * l.price, 0); const v = vatSplit(total);
   const bar = lines.length ? `<div class="cartbar"><span class="cb-t">${meta(`${lines.length}품목`, custPrices() ? `${won(v.sum)}원` : '')}</span><button class="btn primary" data-act="toCart">장바구니 보기</button></div>` : '';
   return `<aside class="cart" id="cart" aria-label="장바구니"><div class="cart-h"><h2>장바구니</h2><span class="muted">${lines.length}품목</span></div>
-    <div class="cart-lines" data-keep="cartl">${outs.map(l => `<div class="cl out"><span class="cl-n">${esc(l.p.name)}${l.st > 1 ? ` <span class="cl-pk">${esc(packLabel(l.st, l.pk, l.p.unit))}</span>` : ''}</span><span class="tag bad">${orderable(l.p) ? '판매 안 하는 포장' : '품절'}</span><span class="cl-q">주문에서 빠져요</span><button class="cl-x" data-act="rmLine" data-key="${esc(key)}" data-id="${esc(l.k)}">빼기</button></div>`).join('')}${lines.length ? lines.map((l, i) => `${kHead(l, i)}<div class="cl"><span class="cl-n">${esc(l.p.name)}</span>${custPrices() ? `<span class="cl-a">${won(l.qty * l.price)}</span>` : `<span class="cl-a">${l.st > 1 ? `${won(l.qty / l.st)}개` : `${won(l.qty)}${esc(l.p.unit || '')}`}</span>`}<span class="cl-q">${clq(l)}</span><button class="cl-x" data-act="rmLine" data-key="${esc(key)}" data-id="${esc(l.k)}">빼기</button></div>`).join('') : outs.length ? '' : `<div class="empty" style="padding:22px 16px">목록에서 수량을 입력하면<br>여기에 담겨요.</div>`}</div>
+    <div class="cart-lines" data-keep="cartl">${outs.map(l => `<div class="cl out"><span class="cl-n">${esc(l.p.name)}${l.st > 1 ? ` <span class="cl-pk">${esc(packLabel(l.st, l.pk, l.p.unit))}</span>` : ''}</span><span class="tag bad">판매 안 하는 포장</span><span class="cl-q">주문에서 빠져요</span><button class="cl-x" data-act="rmLine" data-key="${esc(key)}" data-id="${esc(l.k)}">빼기</button></div>`).join('')}${lines.length ? lines.map((l, i) => `${kHead(l, i)}<div class="cl"><span class="cl-n">${esc(l.p.name)}</span>${custPrices() ? `<span class="cl-a">${won(l.qty * l.price)}</span>` : `<span class="cl-a">${l.st > 1 ? `${won(l.qty / l.st)}개` : `${won(l.qty)}${esc(l.p.unit || '')}`}</span>`}<span class="cl-q">${clq(l)}</span><button class="cl-x" data-act="rmLine" data-key="${esc(key)}" data-id="${esc(l.k)}">빼기</button></div>`).join('') : outs.length ? '' : `<div class="empty" style="padding:22px 16px">목록에서 수량을 입력하면<br>여기에 담겨요.</div>`}</div>
     <div class="cart-f">
       <label class="fld" for="cart-date"><span>희망 배송일</span><input class="inp" type="date" id="cart-date" data-cart="want_date" data-key="${esc(key)}" value="${esc(cart.want_date || '')}" min="${today()}"></label>
       <label class="fld" for="cart-memo"><span>요청사항</span><textarea class="inp" id="cart-memo" data-cart="memo" data-key="${esc(key)}" rows="2" placeholder="예: 오전 중 배송 부탁드려요">${esc(cart.memo || '')}</textarea></label>
       ${custPrices() ? `<div class="sum">${vatIncl() ? `<div><span>공급가액</span><span>${won(v.supply)}원</span></div><div><span>부가세</span><span>${won(v.vat)}원</span></div>` : `<div><span>상품 금액</span><span>${won(v.supply)}원</span></div><div><span>부가세 (10%)</span><span>${won(v.vat)}원</span></div>`}<div class="tot"><span>합계</span><span>${won(v.sum)}원</span></div></div>` : `<p class="hint">금액은 주문을 확인한 뒤 원윤메디팜이 안내해 드려요.</p>`}
+      ${lines.some(l => !inStock(l.p)) ? `<p class="hint">재고가 없는 ${lines.filter(l => !inStock(l.p)).length}품목도 함께 주문돼요. 입고되는 대로 보내 드려요.</p>` : ''}
       <button class="btn primary lg block" data-act="submitOrder"${lines.length && !S.busy ? '' : ' disabled'}>${S.busy ? '접수하는 중…' : '주문 접수하기'}</button>
       ${S.settings.cutoff ? `<p class="hint" style="text-align:center">${esc(S.settings.cutoff)}</p>` : ''}
     </div></aside>${bar}`;
@@ -1177,8 +1200,8 @@ function historyView() {
 }
 function custReqsView() {
   const list = [...S.reqs.values()].sort((a, b) => (isOpenReq(b) - isOpenReq(a)) || ko(b.created_at, a.created_at));
-  const top = `<div class="row" style="justify-content:space-between;align-items:flex-start"><p class="muted" style="flex:1 1 320px">품절 품목의 재입고나 목록에 없는 약품의 보유를 요청한 내역이에요. 입고되면 여기와 주문하기 화면에 바로 표시돼요.</p><button class="btn" data-act="reqNew">약품 보유 요청</button></div>`;
-  if (!list.length) return `<div class="stack">${top}<div class="panel"><div class="empty"><b>재고 요청이 없어요</b>주문하기에서 품절 품목의 '재고 요청'을 누르거나, 찾는 약품이 없을 때 보유를 요청해 보세요.</div></div></div>`;
+  const top = `<div class="row" style="justify-content:space-between;align-items:flex-start"><p class="muted" style="flex:1 1 320px">목록에 없는 약품의 보유 요청과 예전 재입고 요청 내역이에요. 품절 표시 품목은 요청 없이 바로 주문하면 입고 후 보내 드려요.</p><button class="btn" data-act="reqNew">약품 보유 요청</button></div>`;
+  if (!list.length) return `<div class="stack">${top}<div class="panel"><div class="empty"><b>요청 내역이 없어요</b>찾는 약품이 목록에 없을 때 보유를 요청해 보세요. 품절 표시 품목은 그대로 주문하면 돼요.</div></div></div>`;
   return `<div class="stack" style="gap:12px">${top}${list.map(r => {
     const p = r.product_id ? S.products.get(r.product_id) : null; const armed = S.ui.armed === 'rq:' + r.id;
     const act = isOpenReq(r) ? `<button class="btn sm danger${armed ? ' armed' : ''}" data-act="cancelReq" data-id="${esc(r.id)}">${armed ? '한 번 더 누르면 취소' : '요청 취소'}</button>`
@@ -1249,7 +1272,8 @@ const MODALS = {
     const v = vatSplit(total);
     const bal = acc ? balanceOf(acc.id).bal : 0; const lim = num(acc?.credit_limit);
     const warnCredit = editable && lim > 0 && bal + total > lim;
-    const shortList = shipStage ? lines.filter(x => x.p?.track && num(x.dl.qty) > num(x.p.stock)) : [];
+    // 재고가 모자란 줄 (관리자만 봐요). 접수·확인 단계에서 미리 보여 줘요
+    const shortList = editable ? lines.filter(x => x.p && (x.p.soldout || (x.p.track && Math.floor(num(x.dl.qty)) > num(x.p.stock)))) : [];
     const lotLists = shipStage ? lines.filter(x => x.p && liveLots(x.p).length).map(x => `<datalist id="lots-${esc(x.p.id)}">${liveLots(x.p).map(lt => `<option value="${esc(lt.lot)}">${esc(fmtD(lt.exp))} · ${won(lt.qty)}${esc(x.p.unit || '')}</option>`).join('')}</datalist>`).join('') : '';
     const shipped = o.status === '출고' || o.status === '완료';
     // 포장보다 적게 적힌 줄 (예: 300정/병 품목을 1정) — 거래처가 포장 개수를 적었을 가능성이 커요
@@ -1259,10 +1283,10 @@ const MODALS = {
       <div class="kv"><div><span>거래처</span><b>${esc(acc?.name || o.cust_name)}</b></div><div><span>요양기관기호</span><b class="mono">${esc(acc?.ykiho || '-')}</b></div><div><span>접수</span><b>${fmtDT(o.created_at)}</b></div><div><span>희망 배송일</span><b>${fmtD(o.want_date) || '-'}</b></div>${o.ship_date ? `<div><span>출고일</span><b>${fmtD(o.ship_date)}</b></div>` : ''}</div>
       ${o.memo ? `<div class="note"><b>요청사항</b>${esc(o.memo)}</div>` : ''}
       ${warnCredit ? `<div class="note warn"><b>여신한도 초과</b>현재 미수 ${won(bal)}원 + 이번 주문 ${won(total)}원이 한도 ${won(lim)}원을 넘어요.</div>` : ''}
-      ${shortList.length ? `<div class="note bad"><b>재고 부족</b>${shortList.map(x => `${esc(x.l.name)} (재고 ${won(x.p.stock)})`).join(', ')}</div>` : ''}
+      ${shortList.length ? `<div class="note ${shipStage ? 'bad' : 'warn'}"><b>재고 부족 ${shortList.length}품목</b>${shortList.map(x => `${esc(x.l.name)} (${x.p.track ? `재고 ${won(x.p.stock)}${esc(x.p.unit || '')}` : esc(outLabel(x.p))})`).join(', ')}${shipStage ? '' : ' · 거래처 화면에는 품절 문구만 보였고 주문은 받았어요. 입고 후 출고해 주세요.'}</div>` : ''}
       <div class="tbl-wrap" data-keep="olines"><table><thead><tr><th>품목</th><th class="num">주문</th><th class="num">${editable ? '확정 수량' : '수량'}</th><th class="num">단가</th><th class="num">금액</th>${shipStage ? '<th>로트번호</th><th>유효기간</th>' : (shipped ? '<th>로트 · 유효기간</th>' : '')}</tr></thead><tbody>
         ${lines.map((x, i) => { const qv = editable ? Math.max(0, Math.floor(num(x.dl.qty))) : num(x.l.qty); const pr = editable ? num(x.dl.price) : num(x.l.price);
-          return `<tr><td><div class="t">${esc(x.l.name)}</div><div class="s">${esc(x.l.spec || '')}${x.l.code ? ' · <span class="mono">' + esc(x.l.code) + '</span>' : ''}${x.p?.track ? ` · 재고 ${won(x.p.stock)}` : ''}</div></td>
+          return `<tr><td><div class="t">${esc(x.l.name)}</div><div class="s">${esc(x.l.spec || '')}${x.l.code ? ' · <span class="mono">' + esc(x.l.code) + '</span>' : ''}${x.p?.track ? ` · 재고 ${won(x.p.stock)}` : ''}${x.p && !inStock(x.p) ? ` <span class="tag warn">${esc(outLabel(x.p))}</span>` : ''}</div></td>
           <td class="num">${(() => { const lp = lineP(x.l); const oq = num(x.l.oqty ?? x.l.qty); const st = stepOf(lp); return `${won(oq)}<span class="s">${esc(x.l.unit || '')}</span>${st > 1 ? (oq % st ? `<div><span class="tag warn">포장 미만</span></div>` : `<div class="s">${won(oq / st)}${esc(packOf(lp))}</div>`) : ''}`; })()}</td>
           <td class="num">${editable ? `<input class="inp sm num" style="width:84px" id="m-lines-${i}-qty" data-m="lines.${i}.qty" data-live inputmode="numeric" value="${esc(x.dl.qty)}" aria-label="${esc(x.l.name)} 확정 수량">` : won(qv)}${(() => { const lp = lineP(x.l); const st = stepOf(lp); return st > 1 ? `<div class="s">${qv && qv % st === 0 ? `${won(qv / st)}${esc(packOf(lp))}` : `1${esc(packOf(lp))} ${won(st)}${esc(x.l.unit || '')}`}</div>` : ''; })()}</td>
           <td class="num">${editable ? `<input class="inp sm num" style="width:92px" id="m-lines-${i}-price" data-m="lines.${i}.price" data-live inputmode="numeric" value="${esc(x.dl.price)}" aria-label="${esc(x.l.name)} 단가">` : won(pr)}</td>
@@ -1299,7 +1323,7 @@ const MODALS = {
           ${d.cls ? `<div><span>분류</span><b>${esc(d.cls)}</b></div>` : ''}${d.form ? `<div><span>제형</span><b>${esc(d.form)}</b></div>` : ''}
           <div><span>저장방법</span><b>${esc(d.storage || '-')}</b></div><div><span>유효기간</span><b>${esc(d.valid || '-')}</b></div>
         </div></div>
-      ${p ? `<div class="note ${orderable(p) ? 'ok' : 'warn'}"><b>원윤메디팜 취급 품목</b>${esc(p.name)}${p.spec ? ' ' + esc(p.spec) : ''} · ${orderable(p) ? '지금 주문할 수 있어요' : '지금은 품절이에요'}</div>` : `<div class="note"><b>원윤메디팜에서 아직 취급하지 않는 약품이에요</b>${admin ? '상품으로 등록하면 거래처가 주문할 수 있어요.' : '보유 요청을 남기면 원윤메디팜이 확인해서 안내해 드려요.'}</div>`}
+      ${p ? `<div class="note ${inStock(p) ? 'ok' : 'warn'}"><b>원윤메디팜 취급 품목</b>${esc(p.name)}${p.spec ? ' ' + esc(p.spec) : ''} · ${inStock(p) ? '지금 주문할 수 있어요' : `${esc(outLabel(p))} · 주문하면 입고 후 보내 드려요`}</div>` : `<div class="note"><b>원윤메디팜에서 아직 취급하지 않는 약품이에요</b>${admin ? '상품으로 등록하면 거래처가 주문할 수 있어요.' : '보유 요청을 남기면 원윤메디팜이 확인해서 안내해 드려요.'}</div>`}
       ${d.chart ? sec('성상', d.chart) : ''}
       ${sec('효능·효과 (쉬운 설명)', e.efcy)}
       ${sec('효능·효과', d.efficacy)}
@@ -1352,7 +1376,11 @@ const MODALS = {
       ${mf('기준가 (보험 상한)', 'base_price', { num: true })}${mf('판매가', 'price', { num: true, req: true, live: true })}
       ${mf('안전재고', 'safety', { num: true, ph: '이 수량 밑이면 알림' })}${mf('매입가 (최근)', 'cost', { num: true, live: true, ph: '관리자만 보여요' })}
       ${msel('주 매입처', 'supplier_id', [['', '선택 안 함'], ...[...S.suppliers.values()].filter(s => s.active !== false || s.id === M.draft.supplier_id).sort((a, b) => ko(a.name, b.name)).map(s => [s.id, s.name])])}
-      <div class="fld" style="align-content:end;gap:8px">${mchk('재고 관리', 'track')}${mchk('판매 중 (끄면 거래처 화면에서 숨겨요)', 'active')}${mchk('일시 품절 (거래처가 주문할 수 없고 재고 요청을 받아요)', 'soldout')}</div>
+      <div class="fld" style="align-content:end;gap:8px">${mchk('재고 관리', 'track')}${mchk('판매 중 (끄면 거래처 화면에서 숨겨요)', 'active')}${mchk('품절 표시 (재고와 상관없이 품절 문구를 보여요 · 주문은 받아요)', 'soldout')}</div>
+      <div class="fld full"><span>재고 없을 때 거래처 화면 문구</span>
+        <div class="pks" role="group" aria-label="품절 문구 고르기">${OUT_PRESETS.map(l => `<button type="button" class="pkc${String(M.draft.out_label || '').trim() === l ? ' on' : ''}" data-act="outPick" data-v="${esc(l)}" aria-pressed="${String(M.draft.out_label || '').trim() === l}">${esc(l)}</button>`).join('')}</div>
+        <input class="inp" id="m-out_label" data-m="out_label" value="${esc(M.draft.out_label || '')}" maxlength="20" placeholder="직접 쓰기 · 비우면 기본 문구 '${esc(String(S.settings.out_label || '').trim() || '품절')}'" aria-label="품절 문구 직접 쓰기">
+        <span class="hint">'품절 표시'를 켜거나, 재고 관리 품목의 재고가 0이 되면 이 문구가 보여요. 거래처는 그래도 주문할 수 있고, 재고 숫자는 관리자만 봐요.</span></div>
     </div><datalist id="grp-list">${[...new Set(products().map(p => p.grp).filter(Boolean))].sort(ko).map(g => `<option value="${esc(g)}"></option>`).join('')}</datalist>
     ${(() => { const m = margin(M.draft.price, M.draft.cost); return m ? `<p class="hint">마진 ${won(m.amt)}원 (판매가의 ${m.pct}%) · 매입가는 관리자 화면에만 보여요</p>` : ''; })()}
     ${rx ? `<p class="hint">${esc(rx.month)} 원외처방: ${won(rx.count)}회 · ${won(rx.qty)}${esc(ex.unit || '')} (급여 ${won(rx.ins_qty)} / 비급여 ${won(rx.non_qty)})</p>` : ''}`;
@@ -1438,7 +1466,7 @@ const MODALS = {
     const r = M.data; const inCart = Object.keys(cartOf(custCtx().account_id).lines).length;
     const u = p => esc(p.unit || '개');
     const okL = [...r.ok].sort((a, b) => byKind(a.p, b.p)); const multi = new Set(okL.map(a => kindOf(a.p))).size > 1;
-    const okRows = okL.map((a, i) => `${multi && (i === 0 || kindOf(okL[i - 1].p) !== kindOf(a.p)) ? `<tr class="grp-row"><td colspan="3">${esc(kindOf(a.p))} <span>${okL.filter(x => kindOf(x.p) === kindOf(a.p)).length}품목</span></td></tr>` : ''}<tr><td><div class="t">${esc(a.p.name)}</div><div class="s">${esc(a.p.spec || '')}</div></td><td class="num nowrap"><b>${esc(qtyText(a.lp, a.qty))}</b></td><td class="s">${a.packs && !a.adj ? `엑셀 수량 ${won(a.raw)}을 ${esc(packLabel(a.st, a.lp.pack_unit, a.p.unit))} 개수로 봤어요` : ''}${a.adj ? `포장(${esc(packLabel(a.st, a.lp.pack_unit, a.p.unit))})에 맞춰 ${won(a.want)}${u(a.p)} → ${esc(qtyText(a.lp, a.qty))}` : ''}${a.how === 'part' ? `${a.adj || a.packs ? '<br>' : ''}<span class="tag warn">이름 일부로 찾음</span> 맞는지 확인해 주세요` : ''}</td></tr>`).join('');
+    const okRows = okL.map((a, i) => `${multi && (i === 0 || kindOf(okL[i - 1].p) !== kindOf(a.p)) ? `<tr class="grp-row"><td colspan="3">${esc(kindOf(a.p))} <span>${okL.filter(x => kindOf(x.p) === kindOf(a.p)).length}품목</span></td></tr>` : ''}<tr><td><div class="t">${esc(a.p.name)}</div><div class="s">${esc(a.p.spec || '')}</div></td><td class="num nowrap"><b>${esc(qtyText(a.lp, a.qty))}</b></td><td class="s">${a.packs && !a.adj ? `엑셀 수량 ${won(a.raw)}을 ${esc(packLabel(a.st, a.lp.pack_unit, a.p.unit))} 개수로 봤어요` : ''}${a.adj ? `포장(${esc(packLabel(a.st, a.lp.pack_unit, a.p.unit))})에 맞춰 ${won(a.want)}${u(a.p)} → ${esc(qtyText(a.lp, a.qty))}` : ''}${a.how === 'part' ? `${a.adj || a.packs ? '<br>' : ''}<span class="tag warn">이름 일부로 찾음</span> 맞는지 확인해 주세요` : ''}${inStock(a.p) ? '' : `${a.adj || a.packs || a.how === 'part' ? '<br>' : ''}<span class="tag warn">${esc(outLabel(a.p))}</span> 주문은 되고 입고 후 출고돼요`}</td></tr>`).join('');
     const body = `<div class="note info">${esc(r.file)} · 담을 품목 ${r.ok.length}개${r.out.length ? ` · 품절 ${r.out.length}개` : ''}${r.miss.length ? ` · 못 찾은 품목 ${r.miss.length}개` : ''}</div>
       ${r.ok.length ? `<div class="tbl-wrap" style="max-height:320px;overflow:auto"><table><thead><tr><th>품목</th><th class="num">수량</th><th>확인할 점</th></tr></thead><tbody>${okRows}</tbody></table></div>` : ''}
       ${r.out.length ? `<div class="stack" style="gap:6px"><div class="sec-t">품절이라 담지 않아요</div><ul class="list panel">${r.out.map(a => `<li class="li"><div class="li-main"><div class="li-t">${esc(a.p.name)}</div><div class="li-s">${esc(qtyText(a.lp, a.qty))}${myOpenReq(a.p.id) ? ' · 재고 요청함' : ''}</div></div></li>`).join('')}</ul><p class="hint">주문하기 화면에서 이 품목의 '재고 요청'을 누르면 입고될 때 알려 드려요.</p></div>` : ''}
@@ -1718,9 +1746,9 @@ const A = {
     const inCart = Object.entries(c.lines).filter(([k, qv]) => S.products.get(splitKey(k).pid) && qv > 0);
     const okLine = ([k]) => { const { pid } = splitKey(k); const p = S.products.get(pid); const st = keyStep(p, k); return orderable(p) && (st === 1 || !!packFind(p, st)); };
     const items = inCart.filter(okLine).map(([k, qv]) => { const { pid } = splitKey(k); const p = S.products.get(pid); const st = keyStep(p, k); return { product_id: pid, qty: roundUp(qv, st), pack: st }; });
-    if (!items.length) return toast(inCart.length ? '담은 품목이 모두 품절이에요. 재고 요청을 남겨 주세요.' : '담은 품목이 없어요', 'bad');
-    const skipped = inCart.length - items.length;
-    const r = await run(() => rpc('place_order', { p_items: items, p_want_date: c.want_date || null, p_memo: String(c.memo || '').trim() }), r => `주문 ${r.no} 접수했어요${skipped ? ` (품절 ${skipped}품목 제외)` : ''}`, false);
+    if (!items.length) return toast(inCart.length ? '담은 품목을 주문할 수 없어요. 장바구니를 확인해 주세요.' : '담은 품목이 없어요', 'bad');
+    const skipped = inCart.length - items.length; const back = new Set(items.filter(it => !inStock(S.products.get(it.product_id))).map(it => it.product_id)).size;
+    const r = await run(() => rpc('place_order', { p_items: items, p_want_date: c.want_date || null, p_memo: String(c.memo || '').trim() }), r => `주문 ${r.no} 접수했어요${skipped ? ` (주문할 수 없는 ${skipped}품목 제외)` : ''}${back ? ` · 재고 없는 ${back}품목은 입고 후 출고` : ''}`, false);
     if (!r) { reload('products'); return; }
     if (r) { S.cart[key] = { lines: {}, want_date: '', memo: '' }; saveCart(key); S.cview = 'history'; S.ui.open[r.id] = true; await reload('orders'); window.scrollTo(0, 0); }
   },
@@ -1761,8 +1789,8 @@ const A = {
     const r = await run(() => rpc('ship_order', { p_order_id: o.id, p_lines: lines, p_admin_memo: String(M.draft.admin_memo || '').trim(), p_force: !!M.draft.force }), r => `출고 처리했어요 · ${won(r.total)}원`);
     if (r) await reload('orders', 'shipments', 'products', 'moves');
   },
-  newProduct() { openModal('product', {}, { kind: '의약품', grp: '', name: '', spec: '', maker: '', code: '', std: '', unit: '개', step: 1, packs: [], pk_q: '', pk_n: '', pack_info: '', base_price: '', price: '', safety: '', track: false, active: true, soldout: false, cost: '', supplier_id: '' }); },
-  editProduct(d) { const p = S.products.get(d.id); if (!p) return; openModal('product', { id: p.id }, { kind: p.kind || '의약품', grp: p.grp || '', name: p.name || '', spec: p.spec || '', maker: p.maker || '', code: p.code || '', std: p.std || '', unit: p.unit || '', step: String(stepOf(p)), packs: packsOf(p).map(x => ({ ...x })), pk_q: '', pk_n: '', pack_info: p.pack_info || '', base_price: p.base_price ?? '', price: p.price ?? '', safety: p.safety || '', track: !!p.track, active: p.active !== false, soldout: !!p.soldout, cost: S.costs.get(p.id) && num(S.costs.get(p.id).cost) ? String(num(S.costs.get(p.id).cost)) : '', supplier_id: S.costs.get(p.id)?.supplier_id || '' }); },
+  newProduct() { openModal('product', {}, { kind: '의약품', grp: '', name: '', spec: '', maker: '', code: '', std: '', unit: '개', step: 1, packs: [], pk_q: '', pk_n: '', pack_info: '', base_price: '', price: '', safety: '', track: false, active: true, soldout: false, out_label: '', cost: '', supplier_id: '' }); },
+  editProduct(d) { const p = S.products.get(d.id); if (!p) return; openModal('product', { id: p.id }, { kind: p.kind || '의약품', grp: p.grp || '', name: p.name || '', spec: p.spec || '', maker: p.maker || '', code: p.code || '', std: p.std || '', unit: p.unit || '', step: String(stepOf(p)), packs: packsOf(p).map(x => ({ ...x })), pk_q: '', pk_n: '', pack_info: p.pack_info || '', base_price: p.base_price ?? '', price: p.price ?? '', safety: p.safety || '', track: !!p.track, active: p.active !== false, soldout: !!p.soldout, out_label: p.out_label || '', cost: S.costs.get(p.id) && num(S.costs.get(p.id).cost) ? String(num(S.costs.get(p.id).cost)) : '', supplier_id: S.costs.get(p.id)?.supplier_id || '' }); },
   async saveProduct() {
     const d = M.draft; const ex = M.data.id ? S.products.get(M.data.id) : null;
     if (!String(d.name).trim()) return toast('제품명을 입력하세요', 'bad');
@@ -1770,10 +1798,11 @@ const A = {
     const code = normCode(d.code);
     const id = ex ? ex.id : (code ? 'p' + safeId(code) : 'p' + rid());
     if (!ex && S.products.has(id)) return toast('같은 보험코드 상품이 이미 있어요', 'bad');
-    const body = { kind: d.kind, grp: String(d.grp).trim(), code, std: String(d.std).trim(), name: String(d.name).trim(), spec: String(d.spec).trim(), maker: String(d.maker).trim(), unit: String(d.unit).trim() || '개', ...(() => { const ps = draftPacks(d); const def = ps.find(x => x.q === Math.floor(num(d.step))) || (() => { const o = packDefault(ps.map(x => ({ qty: x.q, name: x.n }))); return o ? { q: o.qty, n: o.name } : null; })(); return { step: def ? def.q : 1, pack_unit: def ? def.n : '', packs: ps }; })(), pack_info: String(d.pack_info || '').trim(), base_price: String(d.base_price).trim() === '' ? num(d.price) : num(d.base_price), price: num(d.price), safety: Math.max(0, num(d.safety)), track: !!d.track, active: !!d.active, soldout: !!d.soldout, updated_at: new Date().toISOString() };
+    const body = { kind: d.kind, grp: String(d.grp).trim(), code, std: String(d.std).trim(), name: String(d.name).trim(), spec: String(d.spec).trim(), maker: String(d.maker).trim(), unit: String(d.unit).trim() || '개', ...(() => { const ps = draftPacks(d); const def = ps.find(x => x.q === Math.floor(num(d.step))) || (() => { const o = packDefault(ps.map(x => ({ qty: x.q, name: x.n }))); return o ? { q: o.qty, n: o.name } : null; })(); return { step: def ? def.q : 1, pack_unit: def ? def.n : '', packs: ps }; })(), pack_info: String(d.pack_info || '').trim(), base_price: String(d.base_price).trim() === '' ? num(d.price) : num(d.base_price), price: num(d.price), safety: Math.max(0, num(d.safety)), track: !!d.track, active: !!d.active, soldout: !!d.soldout, out_label: String(d.out_label || '').trim().slice(0, 20), updated_at: new Date().toISOString() };
     const ok = await run(async () => { await (ex ? q(sb.from('products').update(body).eq('id', id)) : q(sb.from('products').insert({ id, ...body }))); await saveCostRow(id, d); }, '상품을 저장했어요');
     if (ok) { closeModal(); reload('products', 'reqs', 'costs'); }
   },
+  outPick(d) { const dr = M.draft; dr.out_label = String(dr.out_label || '').trim() === d.v ? '' : d.v; renderModal(); },
   packPick(d) {
     const dr = M.draft; const q = Math.floor(num(d.q)); let ps = draftPacks(dr);
     if (ps.some(x => x.q === q)) ps = ps.filter(x => x.q !== q); else ps.push({ q, n: d.n || '포장' });
@@ -1885,7 +1914,8 @@ const A = {
   async saveSettings() {
     const d = S.ui.setd; if (!d) return;
     if (d.biz_no && digits(d.biz_no).length !== 10) return toast('사업자등록번호는 숫자 10자리예요', 'bad');
-    const body = {}; for (const k of ['name', 'biz_no', 'ceo', 'tel', 'fax', 'addr', 'bank', 'biz_type', 'biz_item', 'tax_email', 'tax_manager', 'cutoff', 'notice']) body[k] = String(d[k] || '').trim();
+    const body = {}; for (const k of ['name', 'biz_no', 'ceo', 'tel', 'fax', 'addr', 'bank', 'biz_type', 'biz_item', 'tax_email', 'tax_manager', 'cutoff', 'notice', 'out_label']) body[k] = String(d[k] || '').trim();
+    body.out_label = body.out_label.slice(0, 20) || '품절';
     body.name = body.name || '원윤메디팜'; body.vat_included = d.vat_included !== false; body.show_prices = d.show_prices === true; body.updated_at = new Date().toISOString();
     if (await run(() => q(sb.from('settings').update(body).eq('id', 1)), '설정을 저장했어요', false)) { await reload('settings'); S.ui.setd = null; render(); }
   },
@@ -2045,7 +2075,7 @@ function exportOrderTemplate() {
     const head = [...(drug ? ['보험코드'] : []), '제품명', '규격', drug ? '효능군' : '분류', '주문 단위', ...(withPrice ? ['단가(주문 단위)'] : []), '수량', '비고'];
     // 포장마다 한 줄: 주문 단위 '300정(병)', 수량 = 포장 개수 (포장 없는 품목은 '1개' 같은 낱개)
     const rows = [head, ...list.flatMap(p => { const ps = packsOf(p); const opts = ps.length ? ps.map(x => [packLabel(x.q, x.n, p.unit), x.q]) : [[`1${p.unit || '개'}`, 1]];
-      return opts.map(([lbl, q]) => [...(drug ? [p.code || ''] : []), p.name, p.spec || '', p.grp || '', lbl, ...(withPrice ? [priceFor(p, ctx) * q] : []), '', orderable(p) ? '' : '품절']); })];
+      return opts.map(([lbl, q]) => [...(drug ? [p.code || ''] : []), p.name, p.spec || '', p.grp || '', lbl, ...(withPrice ? [priceFor(p, ctx) * q] : []), '', inStock(p) ? '' : `${outLabel(p)} (주문 가능 · 입고 후 출고)`]); })];
     return { name: k, rows, cols: [...(drug ? [12] : []), 46, 24, 18, 13, ...(withPrice ? [11] : []), 8, 8] };
   });
   const guide = [['원윤메디팜 주문서 작성 방법'], [''],
