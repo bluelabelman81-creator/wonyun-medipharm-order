@@ -215,8 +215,19 @@ function subscribeRealtime() {
   const map = S.profile.role === 'admin' ? { orders: ['orders', 'shipments'], products: ['products'], tax_invoices: ['invoices', 'shipments'], stock_requests: ['reqs'] } : { orders: ['orders'], products: ['products'], tax_invoices: ['invoices'], stock_requests: ['reqs'] };
   channel = sb.channel('wymp-live');
   for (const t of Object.keys(map)) channel.on('postgres_changes', { event: '*', schema: 'public', table: t }, () => { map[t].forEach(n => rtPending.add(n)); clearTimeout(rtTimer); rtTimer = setTimeout(() => { const ns = [...rtPending]; rtPending.clear(); reload(...ns); }, 500); });
-  channel.subscribe();
-  setInterval(() => { if (document.visibilityState === 'visible') reload(...(S.profile.role === 'admin' ? ['orders', 'shipments', 'invoices', 'reqs'] : ['orders', 'invoices', 'reqs', 'products'])); }, 90000);
+  // 목록은 실시간 알림이 오면 그 목록만 다시 읽어요. 90초마다 전부 다시 읽던 것은
+  // 실시간 연결이 끊겼을 때만 하고, 화면을 1분 넘게 비웠다가 돌아오면 한 번만 다시 읽어요
+  const pollSet = () => S.profile.role === 'admin' ? ['orders', 'shipments', 'invoices', 'reqs'] : ['orders', 'invoices', 'reqs', 'products'];
+  channel.subscribe(status => {
+    if (status === 'SUBSCRIBED') { if (S.rtDown) { S.rtDown = false; reload(...pollSet()); } }
+    else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') S.rtDown = true;
+  });
+  setInterval(() => { if (document.visibilityState === 'visible' && S.rtDown) reload(...pollSet()); }, 90000);
+  let hiddenAt = 0;
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') hiddenAt = Date.now();
+    else if (hiddenAt) { const away = Date.now() - hiddenAt; hiddenAt = 0; if (away > 60000) reload(...pollSet()); }
+  });
 }
 
 /* ---------- auth flow ---------- */
@@ -383,6 +394,46 @@ async function loadDrugStatus(showErr) {
   catch (e) { S.drugOn = false; if (showErr) toast(errMsg(e), 'bad'); }
   schedule();
 }
+// 한/영 키가 영어일 때 친 글자(두벌식) → 한글: 'flshdp' → '리노에'
+const EN2KO = (() => {
+  const K = { q: 'ㅂ', w: 'ㅈ', e: 'ㄷ', r: 'ㄱ', t: 'ㅅ', y: 'ㅛ', u: 'ㅕ', i: 'ㅑ', o: 'ㅐ', p: 'ㅔ', a: 'ㅁ', s: 'ㄴ', d: 'ㅇ', f: 'ㄹ', g: 'ㅎ', h: 'ㅗ', j: 'ㅓ', k: 'ㅏ', l: 'ㅣ', z: 'ㅋ', x: 'ㅌ', c: 'ㅊ', v: 'ㅍ', b: 'ㅠ', n: 'ㅜ', m: 'ㅡ', Q: 'ㅃ', W: 'ㅉ', E: 'ㄸ', R: 'ㄲ', T: 'ㅆ', O: 'ㅒ', P: 'ㅖ' };
+  const CHO = 'ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ', JUNG = 'ㅏㅐㅑㅒㅓㅔㅕㅖㅗㅘㅙㅚㅛㅜㅝㅞㅟㅠㅡㅢㅣ', JONG = ' ㄱㄲㄳㄴㄵㄶㄷㄹㄺㄻㄼㄽㄾㄿㅀㅁㅂㅄㅅㅆㅇㅈㅊㅋㅌㅍㅎ';
+  const VV = { 'ㅗㅏ': 'ㅘ', 'ㅗㅐ': 'ㅙ', 'ㅗㅣ': 'ㅚ', 'ㅜㅓ': 'ㅝ', 'ㅜㅔ': 'ㅞ', 'ㅜㅣ': 'ㅟ', 'ㅡㅣ': 'ㅢ' };
+  const CC = { 'ㄱㅅ': 'ㄳ', 'ㄴㅈ': 'ㄵ', 'ㄴㅎ': 'ㄶ', 'ㄹㄱ': 'ㄺ', 'ㄹㅁ': 'ㄻ', 'ㄹㅂ': 'ㄼ', 'ㄹㅅ': 'ㄽ', 'ㄹㅌ': 'ㄾ', 'ㄹㅍ': 'ㄿ', 'ㄹㅎ': 'ㅀ', 'ㅂㅅ': 'ㅄ' };
+  const split = Object.fromEntries(Object.entries(CC).map(([k, v]) => [v, k]));
+  const isV = j => JUNG.includes(j);
+  return s => {
+    const js = [...String(s)].map(c => K[c] || K[c.toLowerCase()] || c);
+    let out = '', cho = '', jung = '', jong = '';
+    const flush = () => {
+      if (cho && jung) out += String.fromCharCode(0xAC00 + (CHO.indexOf(cho) * 21 + JUNG.indexOf(jung)) * 28 + JONG.indexOf(jong || ' '));
+      else out += cho + jung + jong;
+      cho = jung = jong = '';
+    };
+    for (const j of js) {
+      if (isV(j)) {
+        if (jong) { // 받침이 다음 글자의 첫소리로
+          const sp = split[jong]; let next;
+          if (sp) { jong = sp[0]; next = sp[1]; } else { next = jong; jong = ''; }
+          flush(); cho = next; jung = j;
+        } else if (cho && jung && VV[jung + j]) jung = VV[jung + j];
+        else if (cho && !jung) jung = j;
+        else { flush(); jung = j; }
+      } else if (CHO.includes(j) || JONG.includes(j)) {
+        if (!cho && !jung) cho = j;
+        else if (cho && !jung) { flush(); cho = j; }
+        else if (cho && jung && !jong && JONG.includes(j) && j !== ' ') jong = j;
+        else if (jong && CC[jong + j]) jong = CC[jong + j];
+        else { flush(); cho = j; }
+      } else { flush(); out += j; }
+    }
+    flush(); return out;
+  };
+})();
+// 검색어가 영어 글자뿐이고 한글로 바꾸면 말이 되면 바꾼 글자 (예: flshdp → 리노에). 아니면 ''
+const koFix = q => { q = String(q || '').trim(); if (!/^[A-Za-z]{2,}$/.test(q)) return ''; const k = EN2KO(q); return /[가-힣]/.test(k) && !/[A-Za-z]/.test(k) ? k : ''; };
+const drugHit = (p, qq) => [p.name, p.spec, p.code, p.grp, p.maker].join(' ').toLowerCase().includes(qq);
+const localDrugHits = q => { const qq = String(q || '').trim().toLowerCase(); return qq ? products().filter(p => p.active !== false && kindOf(p) === '의약품' && drugHit(p, qq)).length : 0; };
 const normN = s => String(s || '').replace(/\([^)]*\)/g, '').replace(/[\s·.,/_-]/g, '').toLowerCase();
 function catalogMatch(d) {
   const ps = products().filter(p => p.active !== false);
@@ -390,10 +441,16 @@ function catalogMatch(d) {
 }
 let drugTimer = 0;
 function drugSoon(target = 'shop') { clearTimeout(drugTimer); drugTimer = setTimeout(() => runDrug(target === 'test' ? S.ui.drugTestQ : S.ui.shopQ, target), 650); }
-async function runDrug(q, target = 'shop') {
+// 식약처 조회: 하루가 바뀌면(밤 12시) 화면에 남은 조회 결과도 비우고 새로 받아요 (서버 저장 자료도 같은 기준)
+async function runDrug(q, target = 'shop', force = false) {
   if (!S.drugOn) return;
   q = String(q || '').replace(/\s+/g, ' ').trim();
   if (q.replace(/\s/g, '').length < 2) { S.dq[target] = null; schedule(); return; }
+  if (/[ㄱ-ㅎㅏ-ㅣ]/.test(q)) return; // 아직 글자를 치는 중 (자음·모음만 있는 상태)
+  const kq = koFix(q); if (kq) q = kq; // 한/영 키가 영어일 때 친 글자
+  if (S.drugDay !== today()) { S.drugDay = today(); S.drugCache.clear(); S.drugItems.clear(); }
+  // 주문하기 화면: 우리 상품에서 찾았으면 식약처는 누를 때만 (각 품목의 '약품 정보'로도 볼 수 있어요)
+  if (target === 'shop' && !force && (localDrugHits(q) || localDrugHits(S.ui.shopQ))) { S.dq[target] = { q, status: 'idle' }; schedule(); return; }
   const hit = S.drugCache.get(q);
   if (hit) { S.dq[target] = { q, status: 'done', ...hit }; schedule(); return; }
   S.dq[target] = { q, status: 'loading' }; S.ui.drugMore = false; schedule();
@@ -423,6 +480,7 @@ function drugAction(d, p, where) {
 function drugPanel(target) {
   const st = S.dq[target]; if (!S.drugOn || !st) return '';
   const head = `<div class="dinfo-h"><h3>식약처 의약품 정보</h3><span class="hint">'${esc(st.q)}' 검색 결과 · 식품의약품안전처 공공데이터</span></div>`;
+  if (st.status === 'idle') return `<div class="reqline"><span>'${esc(st.q)}' 식약처 허가·효능 정보도 볼 수 있어요.</span><button class="btn sm" data-act="drugSearchNow">식약처에서 찾기</button></div>`;
   if (st.status === 'loading') return `<section class="dinfo">${head}<div class="loading dinfo-pad"><i></i>식약처 자료를 찾는 중</div></section>`;
   if (st.status === 'error') return `<section class="dinfo">${head}<p class="dinfo-pad muted">식약처 자료를 불러오지 못했어요. ${esc(st.err || '')}</p></section>`;
   const warn = S.profile?.role === 'admin' && st.warnings?.length ? `<div class="note warn" style="margin:14px 20px 0"><b>확인이 필요해요</b>${st.warnings.map(esc).join(' / ')}</div>` : '';
@@ -1123,8 +1181,10 @@ function shopView(ctx) {
   if (chip === '즐겨찾기') items = items.filter(p => S.favs.has(p.id));
   else if (chip === '자주 주문') items = items.filter(p => freq.has(p.id)).sort((a, b) => freq.get(b.id) - freq.get(a.id));
   if (grp) items = items.filter(p => p.grp === grp);
-  const qq = S.ui.shopQ.trim().toLowerCase();
-  const hit = p => [p.name, p.spec, p.code, p.grp, p.maker].join(' ').toLowerCase().includes(qq);
+  let qq = S.ui.shopQ.trim().toLowerCase(); let qFixed = '';
+  const hit = p => drugHit(p, qq);
+  // 한/영 키가 영어로 돼 있어 'flshdp'처럼 쳤으면 '리노에'로 바꿔서 찾아요
+  if (qq && !items.some(hit) && koFix(S.ui.shopQ)) { const k = koFix(S.ui.shopQ); if (items.some(p => drugHit(p, k))) { qq = k; qFixed = k; } }
   if (qq) items = items.filter(hit);
   if (chip !== '자주 주문') items.sort((a, b) => ko(a.name, b.name));
   // 검색어가 다른 구분에서 걸리면 알려 줌
@@ -1159,6 +1219,7 @@ function shopView(ctx) {
         <div class="chips-row"><div class="chips">${chips.map(c => `<button class="chip${chip === c ? ' on' : ''}" data-act="shopChip" data-c="${c}">${c}</button>`).join('')}</div>
           <div class="xl-acts"><button class="btn sm ghost" data-act="orderTemplate">주문서 양식 받기</button><button class="btn sm" data-act="orderXlsx">엑셀로 담기</button></div></div>
       </div>
+      ${qFixed ? `<div class="reqline"><span>한/영 키가 영어로 되어 있어 '${esc(S.ui.shopQ.trim())}'를 '${esc(qFixed)}'(으)로 바꿔 찾았어요.</span></div>` : ''}
       ${items.length && elsewhere.length ? `<div class="reqline"><span>'${esc(S.ui.shopQ.trim())}' 검색 결과가 ${elsewhere.map(x => `${esc(x.k)}에도 ${x.n}개`).join(', ')} 있어요.</span><span class="row">${goOther}</span></div>` : ''}
       ${items.length ? `<div class="plist${custPrices() ? '' : ' noprice'}">${rows}</div>` : `<div class="panel"><div class="empty"><b>${emptyMsg[0]}</b>${emptyMsg[1]}${qq ? `<div class="row" style="justify-content:center;margin-top:14px">${goOther}${reqCta}</div>` : ''}</div></div>`}
       ${qq && isDrug ? drugPanel('shop') : ''}
@@ -1594,6 +1655,7 @@ const A = {
   drugDetail(d) { openDrug(d.seq); },
   drugOf(d) { openDrug(null, d.id); },
   drugMore() { S.ui.drugMore = true; render(); },
+  drugSearchNow() { runDrug(S.ui.shopQ, 'shop', true); },
   drugTest() { S.drugCache.delete(String(S.ui.drugTestQ || '').replace(/\s+/g, ' ').trim()); runDrug(S.ui.drugTestQ, 'test'); },
   drugCheck() { S.drugOn = null; render(); loadDrugStatus(true); },
   drugAdd(d) {
