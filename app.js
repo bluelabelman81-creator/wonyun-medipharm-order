@@ -467,6 +467,8 @@ const products = () => [...S.products.values()];
 const allOrders = () => [...S.orders.values()];
 // 접수·확인 주문에서 재고가 모자란 줄 수 (관리자 화면용)
 const shortCount = o => (o.status === '접수' || o.status === '확인') ? (o.lines || []).filter(l => { const p = S.products.get(l.pid); return p && (p.soldout || (p.track && num(l.qty) > num(p.stock))); }).length : 0;
+// 확인했지만 아직 발주 리스트를 받지 않은 주문 (주문 처리 화면 '발주 리스트 엑셀' 버튼)
+const poPending = () => allOrders().filter(o => o.status === '확인' && !o.po_at).sort((a, b) => ko(a.created_at, b.created_at));
 const pendingReqCount = () => [...S.reqs.values()].filter(r => r.status === '요청').length;
 const isOpenReq = r => r.status === '요청' || r.status === '확인';
 const myOpenReq = pid => [...S.reqs.values()].find(r => r.product_id === pid && isOpenReq(r));
@@ -761,9 +763,10 @@ function ordersView() {
   return head('주문 처리', '거래처가 사이트에서 넣은 주문을 확인하고 출고까지 처리해요. 행을 누르면 상세가 열려요.') + `
   <div class="stack">
     <div class="row"><div class="seg" role="tablist">${tabs.map(s => `<button role="tab" aria-selected="${st === s}" class="${st === s ? 'on' : ''}" data-act="ostatus" data-s="${s}">${s === '전체' ? '전체' : ST[s][1]}<span class="c">${cnt(s)}</span></button>`).join('')}</div>
-      <div class="search"><label class="sr" for="oq">주문 검색</label><input class="inp" id="oq" data-bind="oq" value="${esc(S.ui.oq)}" placeholder="주문번호·거래처·품목 검색"></div></div>
+      <div class="search"><label class="sr" for="oq">주문 검색</label><input class="inp" id="oq" data-bind="oq" value="${esc(S.ui.oq)}" placeholder="주문번호·거래처·품목 검색"></div>
+      ${poPending().length ? `<button class="btn" data-act="poListAll" title="확인한 주문 중 아직 발주하지 않은 주문을 모아 발주 요청서(엑셀)를 받아요">발주 리스트 엑셀 · 확인 ${poPending().length}건</button>` : ''}</div>
     ${list.length ? `<div class="tbl-wrap" data-keep="otbl"><table><thead><tr><th>주문번호</th><th>접수 일시</th><th>거래처</th><th>품목</th><th class="num">금액</th><th>희망 배송</th><th>상태</th></tr></thead><tbody>
-      ${list.map(o => `<tr class="click" data-act="openOrder" data-id="${esc(o.id)}" role="button" tabindex="0"><td class="mono nowrap">${esc(o.no)}</td><td class="nowrap tabnum">${fmtDT(o.created_at)}</td><td class="nowrap"><div class="t">${esc(o.cust_name)}</div></td><td><div class="s" style="max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc((o.lines || [])[0]?.name || '')}${(o.lines || []).length > 1 ? ` 외 ${(o.lines || []).length - 1}건` : ''}</div>${(() => { const n = shortCount(o); return n ? `<span class="tag warn">재고 부족 ${n}</span>` : ''; })()}</td><td class="num">${won(o.total)}</td><td class="nowrap tabnum">${fmtD(o.want_date) || '<span class="muted">-</span>'}</td><td>${pill(o.status)}</td></tr>`).join('')}
+      ${list.map(o => `<tr class="click" data-act="openOrder" data-id="${esc(o.id)}" role="button" tabindex="0"><td class="mono nowrap">${esc(o.no)}</td><td class="nowrap tabnum">${fmtDT(o.created_at)}</td><td class="nowrap"><div class="t">${esc(o.cust_name)}</div></td><td><div class="s" style="max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc((o.lines || [])[0]?.name || '')}${(o.lines || []).length > 1 ? ` 외 ${(o.lines || []).length - 1}건` : ''}</div>${(() => { const n = shortCount(o); return n ? `<span class="tag warn">재고 부족 ${n}</span>` : ''; })()}${o.po_at && (o.status === '접수' || o.status === '확인') ? ' <span class="tag">발주함</span>' : ''}</td><td class="num">${won(o.total)}</td><td class="nowrap tabnum">${fmtD(o.want_date) || '<span class="muted">-</span>'}</td><td>${pill(o.status)}</td></tr>`).join('')}
     </tbody></table></div>` : `<div class="panel"><div class="empty"><b>${qq ? '검색 결과가 없어요' : `${st === '전체' ? '' : ST[st][1] + ' 상태인 '}주문이 없어요`}</b>${qq ? '다른 검색어로 찾아 보세요.' : '거래처가 로그인해 주문하면 여기에 쌓여요.'}</div></div>`}
   </div>`;
 }
@@ -1068,7 +1071,7 @@ function settingsView() {
       ${f('상호', 'name', '원윤메디팜')}${f('사업자등록번호', 'biz_no', '000-00-00000')}${f('대표자', 'ceo')}${f('업태', 'biz_type', '도매 및 소매업')}${f('종목', 'biz_item', '의약품 도매')}${f('전화', 'tel', '043-000-0000')}${f('팩스', 'fax')}${f('입금 계좌', 'bank', '은행 계좌번호 예금주')}${f('세금계산서 담당자', 'tax_manager')}${f('세금계산서 이메일', 'tax_email', 'tax@example.com')}${f('주소', 'addr', '', true)}
     </div></div></section>
     <section class="panel"><div class="panel-h"><h2>거래처 화면 안내</h2></div><div class="panel-b"><div class="fgrid">
-      ${f('주문 마감 안내', 'cutoff', '예: 오후 3시 전 주문 당일 출고')}${f('재고 없을 때 기본 문구', 'out_label', '품절')}
+      ${f('주문 마감 안내', 'cutoff', '예: 오후 3시 전 주문 당일 출고')}${f('재고 없을 때 기본 문구', 'out_label', '품절')}${f('발주 리스트 기본 수신처', 'po_to', '예: 해성약품')}
       <p class="hint" style="margin:0;grid-column:1/-1">거래처 화면에는 재고 숫자가 보이지 않아요. 재고가 없는 품목은 이 문구(상품마다 바꿀 수 있어요)와 '주문 가능 · 입고 후 출고'가 보이고, 주문은 그대로 받아요.</p>
       <label class="fld full" for="set-notice"><span>공지</span><textarea class="inp" id="set-notice" data-bind="setd.notice" data-norender placeholder="예: 추석 연휴 배송 일정 안내">${esc(d.notice || '')}</textarea></label>
       <label class="check full"><input type="checkbox" id="set-vat" data-bind="setd.vat_included" data-norender${d.vat_included !== false ? ' checked' : ''}> 판매가에 부가세가 포함되어 있어요 (계산서에서 공급가액·세액을 나눠 계산)</label>
@@ -1299,10 +1302,11 @@ const MODALS = {
       </div>
       ${shipStage && shortList.length ? mchk('재고가 부족해도 출고 처리 (재고가 음수로 바뀌어요)', 'force') : ''}
       ${shipStage ? `<p class="hint">로트를 비워 두면 재고 관리 품목은 유효기간이 빠른 로트부터 차감해요. 출고하면 재고가 줄고, 정산·세금계산서에 쓰이는 출고내역이 생겨요.</p>` : ''}
-      <div class="hint">${(o.log || []).map(s => `${ST[s.s]?.[1] || s.s} ${fmtDT(s.at)}`).join(' → ')}</div>`;
+      <div class="hint">${(o.log || []).map(s => `${ST[s.s]?.[1] || s.s} ${fmtDT(s.at)}`).join(' → ')}${o.po_at ? ` · 발주 리스트 받음 ${fmtDT(o.po_at)}` : ''}</div>`;
     let foot = '';
-    if (o.status === '접수') foot = `${armBtn('cancel', '주문 취소', '한 번 더 누르면 취소')}<span class="spacer"></span><button class="btn" data-act="saveOrderEdits"${busyAttr()}>수정 저장</button><button class="btn primary" data-act="confirmOrder"${busyAttr()}>주문 확인</button>`;
-    else if (o.status === '확인') foot = `${armBtn('cancel', '주문 취소', '한 번 더 누르면 취소')}<button class="btn ghost" data-act="backToNew"${busyAttr()}>접수로 되돌리기</button><span class="spacer"></span><button class="btn" data-act="saveOrderEdits"${busyAttr()}>수정 저장</button><button class="btn primary" data-act="shipOrder"${busyAttr()}${shortList.length && !d.force ? ' disabled' : ''}>출고 처리</button>`;
+    const poBtn = `<button class="btn" data-act="poList" data-id="${esc(o.id)}" title="매입처에 보낼 발주 요청서(엑셀)를 받아요">발주 리스트 엑셀</button>`;
+    if (o.status === '접수') foot = `${armBtn('cancel', '주문 취소', '한 번 더 누르면 취소')}${poBtn}<span class="spacer"></span><button class="btn" data-act="saveOrderEdits"${busyAttr()}>수정 저장</button><button class="btn primary" data-act="confirmOrder"${busyAttr()}>주문 확인</button>`;
+    else if (o.status === '확인') foot = `${armBtn('cancel', '주문 취소', '한 번 더 누르면 취소')}<button class="btn ghost" data-act="backToNew"${busyAttr()}>접수로 되돌리기</button>${poBtn}<span class="spacer"></span><button class="btn" data-act="saveOrderEdits"${busyAttr()}>수정 저장</button><button class="btn primary" data-act="shipOrder"${busyAttr()}${shortList.length && !d.force ? ' disabled' : ''}>출고 처리</button>`;
     else if (o.status === '출고') foot = `<button class="btn" data-act="statement" data-id="${esc(o.id)}">거래명세서 엑셀</button><span class="spacer"></span><button class="btn primary" data-act="deliverOrder"${busyAttr()}>배송 완료</button>`;
     else if (o.status === '완료') foot = `<button class="btn" data-act="statement" data-id="${esc(o.id)}">거래명세서 엑셀</button><span class="spacer"></span><button class="btn" data-act="closeModal">닫기</button>`;
     else foot = `<span class="spacer"></span><button class="btn" data-act="restoreOrder"${busyAttr()}>접수 상태로 복구</button>`;
@@ -1772,6 +1776,17 @@ const A = {
     const args = { p_order_id: o.id, p_status: status, p_lines: withLines ? draftLines(o) : null, p_admin_memo: withLines ? String(M.draft.admin_memo || '').trim() : null };
     if (await run(() => rpc('set_order_status', args), msg)) await reload('orders');
   },
+  poList(d) {
+    const o = S.orders.get(d.id || M.data?.id); if (!o) return;
+    const editing = M.data?.id === o.id && (o.status === '접수' || o.status === '확인') && M.draft?.lines;
+    if (!window.ExcelJS) toast('발주 리스트를 만드는 중이에요…');
+    exportPO([o], editing ? { id: o.id, lines: M.draft.lines } : null).catch(e => toast('발주 리스트를 만들지 못했어요: ' + (e?.message || e), 'bad'));
+  },
+  poListAll() {
+    const list = poPending(); if (!list.length) return toast('발주할 확인 주문이 없어요', 'bad');
+    if (!window.ExcelJS) toast('발주 리스트를 만드는 중이에요…');
+    exportPO(list).catch(e => toast('발주 리스트를 만들지 못했어요: ' + (e?.message || e), 'bad'));
+  },
   saveOrderEdits() { const o = S.orders.get(M.data.id); if (o) A.orderStatus(o.status, '수정 내용을 저장했어요', true); },
   // 포장보다 적게 적힌 확정 수량을 '포장 개수'로 보고 바꿈 (1 → 1병 300정). 저장은 「수정 저장」으로
   packFix() {
@@ -1914,7 +1929,7 @@ const A = {
   async saveSettings() {
     const d = S.ui.setd; if (!d) return;
     if (d.biz_no && digits(d.biz_no).length !== 10) return toast('사업자등록번호는 숫자 10자리예요', 'bad');
-    const body = {}; for (const k of ['name', 'biz_no', 'ceo', 'tel', 'fax', 'addr', 'bank', 'biz_type', 'biz_item', 'tax_email', 'tax_manager', 'cutoff', 'notice', 'out_label']) body[k] = String(d[k] || '').trim();
+    const body = {}; for (const k of ['name', 'biz_no', 'ceo', 'tel', 'fax', 'addr', 'bank', 'biz_type', 'biz_item', 'tax_email', 'tax_manager', 'cutoff', 'notice', 'out_label', 'po_to']) body[k] = String(d[k] || '').trim();
     body.out_label = body.out_label.slice(0, 20) || '품절';
     body.name = body.name || '원윤메디팜'; body.vat_included = d.vat_included !== false; body.show_prices = d.show_prices === true; body.updated_at = new Date().toISOString();
     if (await run(() => q(sb.from('settings').update(body).eq('id', 1)), '설정을 저장했어요', false)) { await reload('settings'); S.ui.setd = null; render(); }
@@ -2238,6 +2253,128 @@ function exportHist() {
   const rows = [['일자', '구분', '제품명', '로트번호', '유효기간', '수량', '매입가', '입고 금액', '참고', '메모']];
   for (const m of list) { const isIn = m.type === '입고' || m.type === '입고 취소'; rows.push([m.date, m.type, m.name, m.lot || '', m.exp || '', num(m.qty), isIn && num(m.cost) ? num(m.cost) : '', isIn && num(m.cost) ? num(m.qty) * num(m.cost) : '', m.ref || '', m.memo || '']); }
   saveXlsx(`입출고내역_${S.ui.hFrom.replace(/-/g, '')}-${S.ui.hTo.replace(/-/g, '')}.xlsx`, [{ name: '입출고 내역', rows, cols: [11, 9, 40, 14, 12, 9, 9, 11, 28, 20] }]);
+}
+// ===== 발주 리스트(엑셀): 거래처 주문 → 매입처에 보낼 발주 요청서 + 내부 대조표 =====
+// 서식(굵은 글씨·칸 색·인쇄 설정)이 필요해 ExcelJS 를 누를 때만 불러와요
+let excelJsP = null;
+function loadExcelJS() {
+  if (window.ExcelJS) return Promise.resolve(window.ExcelJS);
+  return excelJsP || (excelJsP = new Promise((res, rej) => {
+    const s = document.createElement('script'); s.src = 'https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js'; s.async = true;
+    s.onload = () => window.ExcelJS ? res(window.ExcelJS) : rej(new Error('ExcelJS'));
+    s.onerror = () => { excelJsP = null; rej(new Error('ExcelJS')); };
+    document.head.appendChild(s);
+  }));
+}
+// 주문 줄 → 발주 줄 (같은 약·같은 포장은 합쳐요). draft: 주문 창에서 고친 수량(저장 전)도 반영
+function poCollect(orders, draft) {
+  const src = [];
+  for (const o of orders) (o.lines || []).forEach((l, i) => {
+    const qv = draft && draft.id === o.id ? draft.lines?.[i]?.qty ?? l.qty : l.qty;
+    const qty = Math.max(0, Math.floor(num(qv))); if (qty > 0) src.push({ o, l, qty });
+  });
+  const agg = new Map();
+  for (const x of src) {
+    // 주문 줄에 포장 정보가 없으면(예전 주문) 지금 상품의 기본 포장으로 봐요
+    const p = S.products.get(x.l.pid); const lp = lineP(x.l); const step = Math.max(1, Math.floor(num(lp.step)) || 1);
+    const st = step > 1 && x.qty % step === 0 ? step : 1; const k = `${x.l.pid || x.l.name}@${st}`;
+    const a = agg.get(k) || { pid: x.l.pid, code: x.l.code || p?.code || '', name: x.l.name || p?.name || '', spec: x.l.spec || p?.spec || '', maker: p?.maker || '', unit: x.l.unit || p?.unit || '', st, pk: st > 1 ? (lp.pack_unit || '포장') : '', n: 0 };
+    a.n += x.qty / st; agg.set(k, a);
+  }
+  return { src, items: [...agg.values()].sort((a, b) => ko(a.maker, b.maker) || ko(a.name, b.name) || a.st - b.st) };
+}
+function poRecipient(items) {
+  const c = new Map(); for (const it of items) { const sid = S.costs.get(it.pid)?.supplier_id; if (sid) c.set(sid, (c.get(sid) || 0) + 1); }
+  const top = [...c.entries()].sort((a, b) => b[1] - a[1])[0];
+  return top && top[1] * 2 > items.length ? supName(top[0]) : String(S.settings.po_to || '').trim();
+}
+async function exportPO(orders, draft) {
+  orders = (orders || []).filter(Boolean); if (!orders.length) return toast('발주할 주문이 없어요', 'bad');
+  const { src, items } = poCollect(orders, draft);
+  if (!items.length) return toast('발주할 품목이 없어요', 'bad');
+  let EJ; try { EJ = await loadExcelJS(); } catch (_) { return toast('엑셀 도구를 불러오지 못했어요. 인터넷 연결을 확인하고 다시 눌러 주세요', 'bad'); }
+  const FN = '맑은 고딕'; const st = S.settings || {};
+  const font = (o = {}) => ({ name: FN, size: 10, ...o });
+  const line = c => ({ style: 'thin', color: { argb: c } });
+  const box = { top: line('FFB7B2A8'), left: line('FFB7B2A8'), bottom: line('FFB7B2A8'), right: line('FFB7B2A8') };
+  const grid = { top: { style: 'hair', color: { argb: 'FFD9D4CA' } }, left: { style: 'hair', color: { argb: 'FFD9D4CA' } }, bottom: { style: 'hair', color: { argb: 'FFD9D4CA' } }, right: { style: 'hair', color: { argb: 'FFD9D4CA' } } };
+  const fill = c => ({ type: 'pattern', pattern: 'solid', fgColor: { argb: c } });
+  const HEAD = fill('FF2F3A4A'), BAND = fill('FFF5F3EE'), INP = fill('FFFFF4C2');
+  const AC = { horizontal: 'center', vertical: 'middle', wrapText: true }, AL = { horizontal: 'left', vertical: 'middle', wrapText: true }, AR = { horizontal: 'right', vertical: 'middle' };
+  const rowH = (...t) => { const ln = Math.max(1, ...t.map(([s, w]) => Math.ceil(String(s || '').length / w))); return ln === 1 ? 18 : 15 * ln + 4; };
+  const plabel = it => it.st > 1 ? packLabel(it.st, it.pk, it.unit) : `1${it.unit || '개'}`;
+  const day = today(); const to = poRecipient(items);
+  const want = orders.map(o => o.want_date).filter(Boolean).sort()[0] || '';
+  const totalPacks = items.reduce((a, it) => a + it.n, 0);
+  const wb = new EJ.Workbook(); wb.creator = st.name || '원윤메디팜'; wb.created = new Date();
+  const page = { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0, horizontalCentered: true, margins: { left: 0.4, right: 0.4, top: 0.5, bottom: 0.5, header: 0.3, footer: 0.3 } };
+
+  // 1) 발주요청서 — 매입처에 보내는 시트 (판매가·거래처 이름은 넣지 않아요)
+  const ws = wb.addWorksheet('발주요청서', { views: [{ state: 'frozen', ySplit: 9 }], pageSetup: { ...page, printTitlesRow: '9:9' }, headerFooter: { oddFooter: '&C&P / &N' } });
+  const cols = [['No', 5], ['보험코드', 11], ['품명', 40], ['규격', 30], ['제약사', 13], ['포장', 13], ['수량\n(포장 개수)', 10], ['총 수량', 9], ['단위', 6], ['비고(회신)', 18]];
+  ws.columns = cols.map(([, w]) => ({ width: w }));
+  ws.mergeCells('A1:J1'); Object.assign(ws.getCell('A1'), { value: '의약품 발주 요청서', font: font({ size: 18, bold: true }), alignment: { horizontal: 'center', vertical: 'middle' } }); ws.getRow(1).height = 34;
+  const info = [['발주처', st.name || '원윤메디팜', '발주일', day], ['수신', to, '납품 희망일', want], [st.tel ? '연락처 / 메일' : '회신 메일', [st.tel, st.tax_email].filter(Boolean).join(' · '), '품목 / 포장', `${items.length}줄 · ${won(totalPacks)}포장`]];
+  info.forEach(([a, b, c, d], k) => {
+    const r = 3 + k; ws.mergeCells(r, 1, r, 2); ws.mergeCells(r, 3, r, 4); ws.mergeCells(r, 5, r, 6); ws.mergeCells(r, 7, r, 10);
+    for (const [col, v, lab] of [[1, a, true], [3, b, false], [5, c, true], [7, d, false]]) { const cell = ws.getCell(r, col); cell.value = v; cell.font = font({ bold: lab }); cell.alignment = lab ? AC : AL; if (lab) cell.fill = BAND; }
+    for (let col = 1; col <= 10; col++) ws.getCell(r, col).border = box;
+    ws.getRow(r).height = 20;
+  });
+  ws.getCell('C4').fill = INP; ws.getCell('G4').fill = INP;
+  ws.getCell('C4').note = '매입처 이름 (설정에서 기본값을 바꿀 수 있어요)';
+  ws.mergeCells('A7:J7'); Object.assign(ws.getCell('A7'), { value: '아래 품목을 발주합니다. 품절·단종·포장 변경 품목은 비고란에 적어 회신 부탁드립니다.', font: font({ color: { argb: 'FF5A554C' } }), alignment: AL }); ws.getRow(7).height = 20;
+  const H = 9;
+  cols.forEach(([t], i) => { const c = ws.getCell(H, i + 1); c.value = t; c.font = font({ bold: true, color: { argb: 'FFFFFFFF' } }); c.fill = HEAD; c.alignment = AC; c.border = box; });
+  ws.getRow(H).height = 30;
+  items.forEach((it, i) => {
+    const r = H + 1 + i; const row = ws.getRow(r);
+    row.values = [i + 1, it.code || '', it.name, it.spec, it.maker, plabel(it), it.n, { formula: `G${r}*${it.st}`, result: it.n * it.st }, it.unit, ''];
+    row.eachCell({ includeEmpty: true }, (c, col) => { if (col > 10) return; c.font = font({ bold: col === 7 }); c.border = grid; c.alignment = [3, 4, 10].includes(col) ? AL : AC; if (i % 2) c.fill = BAND; });
+    ws.getCell(r, 2).numFmt = '@'; ws.getCell(r, 7).numFmt = '#,##0'; ws.getCell(r, 8).numFmt = '#,##0';
+    row.height = rowH([it.name, 21], [it.spec, 24]);
+  });
+  const first = H + 1, last = H + items.length, tot = last + 1;
+  ws.mergeCells(tot, 1, tot, 6);
+  ws.getCell(tot, 1).value = { formula: `"합계 ("&COUNTA(C${first}:C${last})&"줄)"`, result: `합계 (${items.length}줄)` };
+  ws.getCell(tot, 7).value = { formula: `SUM(G${first}:G${last})`, result: totalPacks }; ws.getCell(tot, 7).numFmt = '#,##0';
+  for (let col = 1; col <= 10; col++) { const c = ws.getCell(tot, col); c.border = box; c.fill = BAND; c.font = font({ bold: true }); c.alignment = AC; }
+
+  // 2) 주문대조(내부용) — 거래처 주문 원본, 판매금액, 매입단가(입력)로 차익 계산. 보내지 마세요
+  const w2 = wb.addWorksheet('주문대조(내부용)', { views: [{ state: 'frozen', ySplit: 4 }], pageSetup: page });
+  const c2 = [['주문번호', 14], ['거래처', 14], ['품명', 38], ['포장', 13], ['포장 수', 8], ['수량', 8], ['단위', 6], ['판매단가', 10], ['판매금액', 12], ['매입단가\n(입력)', 10], ['매입금액', 12], ['차익', 12]];
+  w2.columns = c2.map(([, w]) => ({ width: w }));
+  w2.mergeCells('A1:L1'); Object.assign(w2.getCell('A1'), { value: `거래처 주문 대조 — ${orders.length === 1 ? `${orders[0].cust_name} ${orders[0].no}` : `확인 주문 ${orders.length}건`}`, font: font({ size: 14, bold: true }), alignment: { vertical: 'middle' } }); w2.getRow(1).height = 28;
+  w2.mergeCells('A2:L2'); Object.assign(w2.getCell('A2'), { value: `${day} 작성 · 판매단가는 1정·1mL 등 판매단위 기준(사이트 주문 금액 그대로). 노란 칸에 매입단가를 적으면 매입금액·차익이 계산돼요. 매입처에 보내지 마세요.`, font: font({ color: { argb: 'FF5A554C' } }), alignment: AL }); w2.getRow(2).height = 30;
+  const H2 = 4;
+  c2.forEach(([t], i) => { const c = w2.getCell(H2, i + 1); c.value = t; c.font = font({ bold: true, color: { argb: 'FFFFFFFF' } }); c.fill = HEAD; c.alignment = AC; c.border = box; });
+  w2.getRow(H2).height = 30;
+  let saleSum = 0, costSum = 0, costAll = true;
+  src.forEach((x, i) => {
+    const r = H2 + 1 + i; const lp = lineP(x.l); const step = Math.max(1, Math.floor(num(lp.step)) || 1); const stp = step > 1 && x.qty % step === 0 ? step : 1;
+    const price = num(draft && draft.id === x.o.id ? draft.lines?.[(x.o.lines || []).indexOf(x.l)]?.price ?? x.l.price : x.l.price);
+    const cost = costOf({ id: x.l.pid }); saleSum += x.qty * price; if (cost) costSum += x.qty * cost; else costAll = false;
+    const row = w2.getRow(r);
+    row.values = [x.o.no, x.o.cust_name, x.l.name, plabel({ st: stp, pk: lp.pack_unit || '포장', unit: x.l.unit }), x.qty / stp, x.qty, x.l.unit || '', price,
+      { formula: `F${r}*H${r}`, result: x.qty * price }, cost || null,
+      { formula: `IF(J${r}="","",F${r}*J${r})`, result: cost ? x.qty * cost : '' }, { formula: `IF(J${r}="","",I${r}-K${r})`, result: cost ? x.qty * (price - cost) : '' }];
+    row.eachCell({ includeEmpty: true }, (c, col) => { if (col > 12) return; c.font = font(); c.border = grid; c.alignment = col === 3 ? AL : col >= 8 ? AR : AC; if (col >= 5 && col !== 7) c.numFmt = '#,##0;(#,##0);-'; });
+    w2.getCell(r, 10).fill = INP; row.height = rowH([x.l.name, 20]);
+  });
+  const l2 = H2 + src.length, t2 = l2 + 1;
+  w2.mergeCells(t2, 1, t2, 7); w2.getCell(t2, 1).value = '합계 (부가세 포함 금액)';
+  w2.getCell(t2, 9).value = { formula: `SUM(I${H2 + 1}:I${l2})`, result: saleSum };
+  w2.getCell(t2, 11).value = { formula: `SUM(K${H2 + 1}:K${l2})`, result: costSum };
+  w2.getCell(t2, 12).value = { formula: `IF(K${t2}=0,"",I${t2}-K${t2})`, result: costSum ? saleSum - costSum : '' };
+  for (let col = 1; col <= 12; col++) { const c = w2.getCell(t2, col); c.border = box; c.fill = BAND; c.font = font({ bold: true }); c.alignment = col >= 8 ? AR : AC; if (col >= 8) c.numFmt = '#,##0;(#,##0);-'; }
+
+  const buf = await wb.xlsx.writeBuffer();
+  const fname = `발주요청서_${(to || '매입처').replace(/[\\/:*?"<>|\s]+/g, '')}_${day.replace(/-/g, '')}_${orders.length === 1 ? orders[0].no : `확인주문${orders.length}건`}.xlsx`;
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })); a.download = fname;
+  document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
+  // 발주 리스트를 받은 주문 표시 (같은 주문을 두 번 발주하지 않게)
+  try { await q(sb.from('orders').update({ po_at: new Date().toISOString() }).in('id', orders.map(o => o.id))); await reload('orders'); } catch (_) { /* 표시는 못 해도 파일은 받았어요 */ }
+  toast(`발주 리스트를 받았어요 · ${items.length}줄 ${won(totalPacks)}포장${costAll ? '' : ' · 매입단가는 내부용 시트 노란 칸에 적어 주세요'}`, 'ok');
 }
 function saveXlsx(filename, sheets) {
   if (!window.XLSX) return toast('엑셀 도구를 불러오지 못했어요', 'bad');

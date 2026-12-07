@@ -148,7 +148,8 @@ begin
   return new;
 end $function$;
 
--- ===== 2단계: 새 화면(app.js v16) 배포 뒤 적용 =====
--- revoke select on public.products from anon, authenticated;
--- grant select (id, kind, grp, code, std, name, spec, maker, unit, step, base_price, price, track, active, updated_at,
---               soldout, pack_unit, pack_info, packs, out_label, in_stock) on public.products to anon, authenticated;
+-- ===== 2단계: 새 화면(app.js v16) 배포 뒤 적용 (마이그레이션 stock_private_backorder_b) =====
+-- 상품 열을 새로 만들면 거래처가 읽어야 하는 열인지 보고 아래 grant 에 더해 주세요 (안 더하면 select('*') 대신 쓰는 PCOLS 에서도 빼야 해요)
+revoke select on public.products from anon, authenticated;
+grant select (id, kind, grp, code, std, name, spec, maker, unit, step, base_price, price, track, active, updated_at,
+              soldout, pack_unit, pack_info, packs, out_label, in_stock) on public.products to anon, authenticated;
