@@ -215,19 +215,35 @@ function subscribeRealtime() {
   const map = S.profile.role === 'admin' ? { orders: ['orders', 'shipments'], products: ['products'], tax_invoices: ['invoices', 'shipments'], stock_requests: ['reqs'] } : { orders: ['orders'], products: ['products'], tax_invoices: ['invoices'], stock_requests: ['reqs'] };
   channel = sb.channel('wymp-live');
   for (const t of Object.keys(map)) channel.on('postgres_changes', { event: '*', schema: 'public', table: t }, () => { map[t].forEach(n => rtPending.add(n)); clearTimeout(rtTimer); rtTimer = setTimeout(() => { const ns = [...rtPending]; rtPending.clear(); reload(...ns); }, 500); });
-  // 목록은 실시간 알림이 오면 그 목록만 다시 읽어요. 90초마다 전부 다시 읽던 것은
-  // 실시간 연결이 끊겼을 때만 하고, 화면을 1분 넘게 비웠다가 돌아오면 한 번만 다시 읽어요
-  const pollSet = () => S.profile.role === 'admin' ? ['orders', 'shipments', 'invoices', 'reqs'] : ['orders', 'invoices', 'reqs', 'products'];
+  // 목록은 실시간 알림이 오면 그 목록만 다시 읽어요.
+  // 화면을 1분 넘게 비웠다 돌아오거나 실시간 연결이 끊겼다 붙으면, 목록 4개를 한꺼번에 다시 읽지 않고
+  // 변경 번호 표(list_versions, 5줄)만 한 번 읽어 바뀐 목록만 다시 읽어요.
+  // (오래 쉰 뒤 첫 요청은 서버 연결을 새로 맺느라 0.9~1.8초 걸려서, 큰 목록 4개가 동시에 그 값을 치르지 않게)
   channel.subscribe(status => {
-    if (status === 'SUBSCRIBED') { if (S.rtDown) { S.rtDown = false; reload(...pollSet()); } }
+    if (status === 'SUBSCRIBED') { if (S.rtDown) { S.rtDown = false; syncLists(); } }
     else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') S.rtDown = true;
   });
-  setInterval(() => { if (document.visibilityState === 'visible' && S.rtDown) reload(...pollSet()); }, 90000);
+  setInterval(() => { if (document.visibilityState === 'visible' && S.rtDown) syncLists(); }, 90000);
   let hiddenAt = 0;
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') hiddenAt = Date.now();
-    else if (hiddenAt) { const away = Date.now() - hiddenAt; hiddenAt = 0; if (away > 60000) reload(...pollSet()); }
+    else if (hiddenAt) { const away = Date.now() - hiddenAt; hiddenAt = 0; if (away > 60000) syncLists(); }
   });
+}
+// 목록 이름 → 표 이름 (변경 번호 표의 name)
+const LIST_TABLE = { orders: 'orders', shipments: 'shipments', invoices: 'tax_invoices', reqs: 'stock_requests', products: 'products' };
+const pollSet = () => S.profile?.role === 'admin' ? ['orders', 'shipments', 'invoices', 'reqs', 'products'] : ['orders', 'invoices', 'reqs', 'products'];
+async function readVersions() { const rows = await q(sb.from('list_versions').select('name,v')); return rows && rows.length ? Object.fromEntries(rows.map(r => [r.name, r.v])) : null; }
+let syncing = false;
+async function syncLists() {
+  if (syncing || !S.profile) return; syncing = true;
+  try {
+    let ver = null; try { ver = await readVersions(); } catch (_) { /* 표를 못 읽으면 전부 다시 읽기 */ }
+    if (!ver || !S.ver) { S.ver = ver; await reload(...pollSet()); return; }
+    const changed = pollSet().filter(n => ver[LIST_TABLE[n]] !== S.ver[LIST_TABLE[n]]);
+    S.ver = ver;
+    if (changed.length) await reload(...changed);
+  } finally { syncing = false; }
 }
 
 /* ---------- auth flow ---------- */
@@ -253,11 +269,13 @@ async function enter(user) {
     if (!S.profile.active) { await sb.auth.signOut(); S.phase = 'login'; render(); toast('사용이 중지된 계정이에요. 원윤메디팜에 문의해 주세요.', 'bad'); return; }
     if (S.profile.temp_pw) { S.phase = 'temppw'; render(); return; }
     if (S.profile.role === 'admin') {
-      await Promise.all([L.settings(), L.products(), L.rx(), L.accounts(), L.profiles(), L.special(), L.orders(), L.shipments(), L.payments(), L.moves(), L.invoices(), L.reqs(), L.taxcfg(), L.suppliers(), L.costs(), L.receipts()]);
+      const verP = readVersions().catch(() => null); // 목록별 변경 번호 (돌아왔을 때 바뀐 목록만 다시 읽는 기준)
+      await Promise.all([L.settings(), L.products(), L.rx(), L.accounts(), L.profiles(), L.special(), L.orders(), L.shipments(), L.payments(), L.moves(), L.invoices(), L.reqs(), L.taxcfg(), L.suppliers(), L.costs(), L.receipts()]); S.ver = await verP;
       S.phase = 'admin';
       loadTaxStatus(false);
     } else {
-      await Promise.all([L.settings(), L.products(), L.accounts(), L.special(), L.orders(), L.invoices(), L.reqs()]);
+      const verP = readVersions().catch(() => null); // 목록별 변경 번호 (돌아왔을 때 바뀐 목록만 다시 읽는 기준)
+      await Promise.all([L.settings(), L.products(), L.accounts(), L.special(), L.orders(), L.invoices(), L.reqs()]); S.ver = await verP;
       if (!S.myAccount) { S.phase = 'nolink'; render(); return; }
       S.phase = 'customer';
     }
